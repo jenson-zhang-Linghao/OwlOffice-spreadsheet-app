@@ -1,0 +1,2907 @@
+#include "SpreadsheetTests.h"
+#include "editor/SheetModel.h"
+#include "editor/SheetView.h"
+#include "editor/SpreadsheetEditor.h"
+#include "formula/FormulaAssistance.h"
+#include "formula/FormulaEngine.h"
+#include "formula/References.h"
+#include "io/csv/DelimitedText.h"
+#include "io/xlsx/XlsxFile.h"
+#include "io/zip/ZipPackage.h"
+#include "model/CellInput.h"
+#include "model/NumberFormat.h"
+#include "ui/ribbon/ChoiceMenus.h"
+#include "ui/window/MainWindow.h"
+
+#include <QHeaderView>
+#include <QInputMethodEvent>
+#include <QColorDialog>
+#include <QCheckBox>
+#include <QClipboard>
+#include <QComboBox>
+#include <QContextMenuEvent>
+#include <QDir>
+#include <QDialogButtonBox>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QInputDialog>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMenu>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QRadioButton>
+#include <QScreen>
+#include <QScopeGuard>
+#include <QScrollBar>
+#include <QSettings>
+#include <QSpinBox>
+#include <QStackedWidget>
+#include <QTabBar>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <QToolButton>
+#include <QtTest>
+#include <QUndoStack>
+#include <QWindow>
+
+using namespace hump;
+using namespace Qt::StringLiterals;
+
+namespace {
+
+void enter(Workbook &book, int sheet, QStringView address, const QString &text)
+{
+    const auto at = Address::parse(address);
+    book.sheets[sheet].setCell(at, inputCell(book, book.sheets.at(sheet).cell(at), text));
+}
+
+Value result(const Workbook &book, const FormulaResults &results, int sheet, QStringView address)
+{
+    const auto at = Address::parse(address);
+    return calculatedValue(book.sheets.at(sheet).cell(at), results, sheet, at);
+}
+
+}
+
+void SpreadsheetTests::formulas()
+{
+    auto book = Workbook::blank();
+    book.sheets.append(Sheet(u"数据 表"_s));
+    enter(book, 1, u"A1", u"7"_s);
+    enter(book, 1, u"A3", u"11"_s);
+    enter(book, 0, u"A1", u"=SUM('数据 表'!$A$1:A3)"_s);
+    enter(book, 0, u"A2", u"=IF(A1>10,A1^2,1/0)"_s);
+    enter(book, 0, u"A3", u"=IFERROR(1/0,\"成功\")"_s);
+    enter(book, 0, u"A4", u"=B4"_s);
+    enter(book, 0, u"B4", u"=A4+1"_s);
+    enter(book, 0, u"A5", u"=ROUND(1.005,2)"_s);
+    enter(book, 0, u"A6", u"=SUM(2^3^2,-2^2,50%+10%)"_s);
+    enter(book, 0, u"A7", u"=A1&\"笔\""_s);
+    enter(book, 0, u"A8", u"=COUNTA('数据 表'!A1:A3)"_s);
+    enter(book, 0, u"A9", u"=SUM(#REF!:A2)"_s);
+    auto cache = book.sheets.at(0).cell({10, 0});
+    cache.formula = u"UNSUPPORTED(A1)"_s;
+    cache.savedResult = Value::numeric(18);
+    book.sheets[0].setCell({10, 0}, cache);
+    const auto values = calculate(book);
+    QCOMPARE(result(book, values, 0, u"A1"), Value::numeric(18));
+    QCOMPARE(result(book, values, 0, u"A2"), Value::numeric(324));
+    QCOMPARE(result(book, values, 0, u"A3"), Value::string(u"成功"_s));
+    QCOMPARE(result(book, values, 0, u"A4"), Value::error(u"#CIRC!"_s));
+    QCOMPARE(result(book, values, 0, u"A5"), Value::numeric(1.01));
+    QCOMPARE(result(book, values, 0, u"A6"), Value::numeric(68.6));
+    QCOMPARE(result(book, values, 0, u"A7"), Value::string(u"18笔"_s));
+    QCOMPARE(result(book, values, 0, u"A8"), Value::numeric(2));
+    QCOMPARE(result(book, values, 0, u"A9"), Value::error(u"#REF!"_s));
+    QCOMPARE(result(book, values, 0, u"A11"), Value::numeric(18));
+    enter(book, 1, u"A1", u"9"_s);
+    QCOMPARE(result(book, calculate(book), 0, u"A2"), Value::numeric(400));
+}
+
+void SpreadsheetTests::references()
+{
+    QCOMPARE(Address::parse(u"$XFD$1048576").name(), u"XFD1048576"_s);
+    QVERIFY(!Address::parse(u"XFE1").isValid());
+    QCOMPARE(Range::parse(u"D12:A1").name(), u"A1:D12"_s);
+    QCOMPARE(shiftFormula(u"SUM($A1,A$2,'年 报'!B3,\"B3\",COUNTA(A2),1E2)"_s, 2, 1),
+             u"SUM($A3,B$2,'年 报'!C5,\"B3\",COUNTA(B4),1E2)"_s);
+    QCOMPARE(renameFormulaSheet(u"'年 报'!B3+\"'年 报'!A1\""_s, u"年 报"_s, u"收入'明细"_s),
+             u"'收入''明细'!B3+\"'年 报'!A1\""_s);
+    QCOMPARE(changeFormulaAxis(u"SUM(Sheet1!$A$1:A5)+B3"_s, u"Sheet2"_s, u"Sheet1"_s, true, 0, -1),
+             u"SUM(Sheet1!$A$1:A4)+B3"_s);
+    QCOMPARE(changeFormulaAxis(u"SUM(A1:A5)+B3"_s, u"Sheet1"_s, u"Sheet1"_s, true, 2, -1),
+             u"SUM(A1:A4)+#REF!"_s);
+}
+
+void SpreadsheetTests::formulaLibrary()
+{
+    auto book = Workbook::blank();
+    book.sheets.append(Sheet(u"历史 数据"_s));
+    enter(book, 1, u"A1", u"10"_s);
+    enter(book, 1, u"A2", u"20"_s);
+    enter(book, 1, u"A3", u"30"_s);
+    enter(book, 1, u"B1", u"甲公司"_s);
+    enter(book, 1, u"B2", u"乙公司"_s);
+    enter(book, 1, u"B3", u"丙公司"_s);
+    enter(book, 0, u"A1", u"=VLOOKUP(20,'历史 数据'!A1:B3,2,FALSE)"_s);
+    enter(book, 0, u"A2", u"=VLOOKUP(29,'历史 数据'!A1:B3,2)"_s);
+    enter(book, 0, u"A3", u"=MATCH(\"乙*\",'历史 数据'!B1:B3,0)"_s);
+    enter(book, 0, u"A4", u"=INDEX('历史 数据'!A1:B3,3,2)"_s);
+    enter(book, 0, u"A5", u"=INDEX('历史 数据'!A1:B3,4,2)"_s);
+    enter(book, 0, u"A6", u"=PV(100%,2,-10)"_s);
+    enter(book, 0, u"A7", u"=FV(100%,2,-10)"_s);
+    enter(book, 0, u"A8", u"=PMT(0%,10,1000)"_s);
+    enter(book, 0, u"B1", u"=DATE(1900,3,0)"_s);
+    enter(book, 0, u"B2", u"=DAY(B1)"_s);
+    enter(book, 0, u"B3", u"=YEAR(DATE(2025,13,1))"_s);
+    enter(book, 0, u"B4", u"=MONTH(\"2026-08-10\")"_s);
+    enter(book, 0, u"B5", u"=TODAY()"_s);
+    enter(book, 0, u"B6", u"=DAY(1E20)"_s);
+    enter(book, 1, u"D1", u"=A1*2"_s);
+    enter(book, 1, u"D2", u"=A2*2"_s);
+    enter(book, 0, u"C1", u"='历史 数据'!D1+1"_s);
+    const auto values = calculate(book);
+    QCOMPARE(result(book, values, 0, u"A1"), Value::string(u"乙公司"_s));
+    QCOMPARE(result(book, values, 0, u"A2"), Value::string(u"乙公司"_s));
+    QCOMPARE(result(book, values, 0, u"A3"), Value::numeric(2));
+    QCOMPARE(result(book, values, 0, u"A4"), Value::string(u"丙公司"_s));
+    QCOMPARE(result(book, values, 0, u"A5"), Value::error(u"#REF!"_s));
+    QCOMPARE(result(book, values, 0, u"A6"), Value::numeric(7.5));
+    QCOMPARE(result(book, values, 0, u"A7"), Value::numeric(30));
+    QCOMPARE(result(book, values, 0, u"A8"), Value::numeric(-100));
+    QCOMPARE(result(book, values, 0, u"B1"), Value::numeric(60));
+    QCOMPARE(book.style(book.sheets.at(0).cell({0, 1}).style).numberFormat, u"yyyy-mm-dd"_s);
+    QCOMPARE(result(book, values, 0, u"B2"), Value::numeric(29));
+    QCOMPARE(result(book, values, 0, u"B3"), Value::numeric(2026));
+    QCOMPARE(result(book, values, 0, u"B4"), Value::numeric(8));
+    QCOMPARE(result(book, values, 0, u"B5"), Value::numeric(*excelDateSerial(QDate::currentDate(), false)));
+    QCOMPARE(result(book, values, 0, u"B6"), Value::error(u"#NUM!"_s));
+
+    enter(book, 1, u"A1", u"11"_s);
+    enter(book, 1, u"A2", u"21"_s);
+    const auto partial = calculateSheet(book, 0, values);
+    QCOMPARE(result(book, partial, 0, u"C1"), Value::numeric(23));
+    QCOMPARE(result(book, partial, 1, u"D1"), Value::numeric(22));
+    QCOMPARE(result(book, partial, 1, u"D2"), Value::numeric(40));
+    book.date1904 = true;
+    enter(book, 0, u"B1", u"=DATE(1904,1,1)"_s);
+    enter(book, 0, u"B2", u"=YEAR(B1)"_s);
+    const auto dated = calculate(book);
+    QCOMPARE(result(book, dated, 0, u"B1"), Value::numeric(0));
+    QCOMPARE(result(book, dated, 0, u"B2"), Value::numeric(1904));
+}
+
+void SpreadsheetTests::workbookLinksRoundTrip()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QVERIFY(QDir(directory.path()).mkdir(u"源 文件"_s));
+    const auto refPath = directory.filePath(u"源 文件/预算 #1.xlsx"_s);
+    const auto path = directory.filePath(u"汇总.xlsx"_s);
+    auto book = Workbook::blank();
+    book.filePath = path;
+    WorkbookLink link;
+    link.target = workbookLinkTarget(refPath);
+    LinkedSheet other{u"部门 O'Brien"_s, {}, true};
+    other.cells.insert(Address{0, 0}.key(), Value::numeric(13));
+    other.cells.insert(Address{2, 0}.key(), Value::numeric(17));
+    other.cells.insert(Address{0, 1}.key(), Value::string(u"匹配 _x0041_"_s));
+    other.cells.insert(Address{0, 2}.key(), Value::boolean(true));
+    other.cells.insert(Address{0, 3}.key(), Value::error(u"#N/A"_s));
+    other.cells.insert(Address{98, 25}.key(), Value::string(u"未引用的内容"_s));
+    link.sheets.append(other);
+    book.links.append(link);
+    book.sheets[0].name = other.name;
+    enter(book, 0, u"A1", u"=SUM('[1]部门 O''Brien'!$A$1:$A$3)"_s);
+    enter(book, 0, u"A2", u"='[1]部门 O''Brien'!$B$1"_s);
+    enter(book, 0, u"A3", u"='[1]部门 O''Brien'!$C$1"_s);
+    enter(book, 0, u"A4", u"='[1]部门 O''Brien'!$D$1"_s);
+    enter(book, 0, u"A5", u"=INDEX('[1]部门 O''Brien'!$A$1:$A$3,3)"_s);
+    enter(book, 0, u"A6", u"=A1+10"_s);
+    enter(book, 0, u"A7", u"=SUM('[1]部门 O''Brien'!$A:$A)"_s);
+    enter(book, 0, u"A8", u"=COUNT('[1]部门 O''Brien'!$1:$1)"_s);
+    const auto values = calculate(book);
+    QCOMPARE(result(book, values, 0, u"A1"), Value::numeric(30));
+    QCOMPARE(result(book, values, 0, u"A2"), Value::string(u"匹配 _x0041_"_s));
+    QCOMPARE(result(book, values, 0, u"A3"), Value::boolean(true));
+    QCOMPARE(result(book, values, 0, u"A4"), Value::error(u"#N/A"_s));
+    QCOMPARE(result(book, values, 0, u"A5"), Value::numeric(17));
+    QCOMPARE(result(book, values, 0, u"A6"), Value::numeric(40));
+    QCOMPARE(result(book, values, 0, u"A7"), Value::numeric(30));
+    QCOMPARE(result(book, values, 0, u"A8"), Value::numeric(1));
+    QVERIFY(cellInputText(book, book.sheets.first().cell({0, 0})).contains(u"[预算 #1.xlsx]部门 O''Brien"));
+    QCOMPARE(shiftFormula(u"[1]Sheet1!A1:$B$5"_s, 2, 1), u"[1]Sheet1!B3:$B$5"_s);
+    QCOMPARE(shiftFormula(u"SUM([1]Sheet1!A:$B,[1]Sheet1!1:$2)"_s, 2, 1), u"SUM([1]Sheet1!B:$B,[1]Sheet1!3:$2)"_s);
+    QCOMPARE(changeFormulaAxis(u"'[1]部门 O''Brien'!$A$1:$A$3"_s, other.name, other.name, true, 0, 3),
+        u"'[1]部门 O''Brien'!$A$1:$A$3"_s);
+    QCOMPARE(renameFormulaSheet(u"'[1]部门 O''Brien'!A1"_s, other.name, u"新名称"_s), u"'[1]部门 O''Brien'!A1"_s);
+    QCOMPARE(rewriteExternalReferences(uR"(IF(A1,"[1]Sheet1!A1",[1]Sheet1!A1))"_s,
+        [](const FormulaReference &ref) { return externalQualifier(u"2"_s, ref.sheet); }),
+        uR"(IF(A1,"[1]Sheet1!A1",[2]Sheet1!A1))"_s);
+
+    QString error;
+    QVERIFY2(writeXlsx(path, book, values, error), qPrintable(error));
+    ZipPackage parts;
+    QVERIFY2(readZip(path, parts, error), qPrintable(error));
+    const auto xml = parts.value(u"xl/externalLinks/externalLink1.xml"_s);
+    QVERIFY(xml.contains("sheetId=\"0\""));
+    QVERIFY(xml.contains("r=\"A2\""));
+    QVERIFY(!xml.contains("r=\"Z99\""));
+    const auto rels = parts.value(u"xl/externalLinks/_rels/externalLink1.xml.rels"_s);
+    QVERIFY(rels.contains("/externalLinkPath"));
+    QVERIFY(rels.contains("TargetMode=\"External\""));
+    QVERIFY(rels.contains("%20%231.xlsx"));
+    QVERIFY(!rels.contains("file:"));
+    QVERIFY(parts.value(u"xl/workbook.xml"_s).contains("<externalReferences>"));
+    QVERIFY(parts.value(u"xl/worksheets/sheet1.xml"_s).contains("[1]"));
+
+    Workbook reopened;
+    // The source does not exist. Opening and calculating use only the standard saved cache.
+    QVERIFY2(readXlsx(path, reopened, error), qPrintable(error));
+    QVERIFY(reopened.compatibility.isEmpty());
+    QCOMPARE(reopened.links.first().target, workbookLinkTarget(refPath));
+    const auto reopenedValues = calculate(reopened);
+    for (int row = 1; row <= 8; ++row) {
+        const auto address = u"A%1"_s.arg(row);
+        QCOMPARE(result(reopened, reopenedValues, 0, address), result(book, values, 0, address));
+    }
+    QVERIFY(!reopened.links.first().sheets.first().complete);
+    const auto moved = directory.filePath(u"移走后"_s);
+    QVERIFY(QDir().mkdir(moved));
+    const auto movedPath = QDir(moved).filePath(u"目的地.xlsx"_s);
+    QVERIFY(QFile::copy(path, movedPath));
+    QVERIFY2(readXlsx(movedPath, reopened, error), qPrintable(error));
+    QCOMPARE(localWorkbookLinkPath(reopened.links.first().target), QDir(moved).filePath(u"源 文件/预算 #1.xlsx"_s));
+
+    // A workbook created by another writer can have only a partial external cell cache.
+    // Preserve the dependent formula's saved result when its whole range cannot be verified.
+    reopened.links[0].sheets[0].cells.remove(Address{1, 0}.key());
+    QCOMPARE(result(reopened, calculate(reopened), 0, u"A1"), Value::numeric(30));
+}
+
+void SpreadsheetTests::workbookLinkCommands()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto sourcePath = directory.filePath(u"年度 预算.xlsx"_s);
+    const auto alternate = directory.filePath(u"更新版.xlsx"_s);
+    const auto destination = directory.filePath(u"汇总.xlsx"_s);
+    auto source = Workbook::blank();
+    source.sheets[0].name = u"年 报"_s;
+    enter(source, 0, u"A1", u"10"_s);
+    enter(source, 0, u"A2", u"20"_s);
+    enter(source, 0, u"B1", u"100"_s);
+    QString error;
+    QVERIFY2(writeXlsx(sourcePath, source, calculate(source), error), qPrintable(error));
+    QVERIFY2(writeXlsx(destination, Workbook::blank(), {}, error), qPrintable(error));
+
+    MainWindow window;
+    window.resize(1050, 720);
+    QVERIFY(window.openPath(destination));
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *editor = window.findChild<SpreadsheetEditor *>();
+    auto *input = window.findChild<QLineEdit *>(u"formulaInput"_s);
+    auto *tabs = window.findChild<QTabBar *>(u"ribbonTabs"_s);
+    QVERIFY(editor && input && tabs);
+    tabs->setCurrentIndex(3);
+    auto *insert = static_cast<QToolButton *>(nullptr);
+    auto *manage = static_cast<QToolButton *>(nullptr);
+    for (auto *button : window.findChildren<QToolButton *>()) {
+        if (button->text() == u"插入工作簿引用")
+            insert = button;
+        if (button->text() == u"工作簿链接")
+            manage = button;
+    }
+    QVERIFY(insert && manage);
+    const bool nativeDisabled = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    const auto resetDialogs = qScopeGuard([&] { QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, nativeDisabled); });
+    const auto chooseFile = [&](const QString &path) {
+        auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+        dialog->setDirectory(directory.path());
+        dialog->selectFile(path);
+        QMetaObject::invokeMethod(dialog, "accept");
+        if (dialog->isVisible())
+            dialog->reject();
+    };
+    const auto chooseSource = [&](const QString &reference) {
+        QTimer::singleShot(0, &window, [&] {
+            chooseFile(sourcePath);
+            QTimer::singleShot(0, &window, [&] {
+                auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                auto *preview = dialog->findChild<SpreadsheetEditor *>(u"workbookLinkSourcePreview"_s);
+                preview->goTo(reference);
+                dialog->accept();
+            });
+        });
+        QTest::mouseClick(insert, Qt::LeftButton);
+    };
+
+    editor->goTo(u"C1"_s);
+    chooseSource(u"A1:A2"_s);
+    QCOMPARE(result(editor->workbook(), editor->results(), 0, u"C1"), Value::numeric(10));
+    QCOMPARE(result(editor->workbook(), editor->results(), 0, u"C2"), Value::numeric(20));
+    QCOMPARE(editor->workbook().links.size(), 1);
+    editor->goTo(u"D3"_s);
+    input->setFocus();
+    input->setText(u"=SUM()"_s);
+    input->setCursorPosition(5);
+    input->setModified(true);
+    chooseSource(u"A1:A2"_s);
+    QVERIFY(input->text().endsWith(u"年 报'!$A$1:$A$2)"));
+    QTest::keyClick(input, Qt::Key_Return);
+    QCOMPARE(result(editor->workbook(), editor->results(), 0, u"D3"), Value::numeric(30));
+
+    editor->goTo(u"D4"_s);
+    input->setText(u"='[年度 预算.xlsx]年 报'!$B$1"_s);
+    input->setModified(true);
+    QTest::keyClick(input, Qt::Key_Return);
+    QCOMPARE(result(editor->workbook(), editor->results(), 0, u"D4"), Value::numeric(100));
+    QCOMPARE(editor->workbook().links.size(), 1);
+
+    const auto linkCommand = [&](QStringView label, const std::function<void()> &prepare = {}) {
+        bool clicked = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            for (auto *button : dialog->findChildren<QPushButton *>()) {
+                if (button->text() == label && button->isEnabled()) {
+                    if (prepare)
+                        prepare();
+                    button->click();
+                    clicked = true;
+                    break;
+                }
+            }
+            dialog->reject();
+        });
+        QTest::mouseClick(manage, Qt::LeftButton);
+        return clicked;
+    };
+
+    enter(source, 0, u"A1", u"40"_s);
+    QVERIFY2(writeXlsx(sourcePath, source, calculate(source), error), qPrintable(error));
+    QCOMPARE(result(editor->workbook(), editor->results(), 0, u"D3"), Value::numeric(30));
+    QVERIFY(linkCommand(u"刷新全部"));
+    QCOMPARE(result(editor->workbook(), editor->results(), 0, u"D3"), Value::numeric(60));
+    enter(source, 0, u"A1", u"75"_s);
+    QVERIFY2(writeXlsx(alternate, source, calculate(source), error), qPrintable(error));
+    QVERIFY(linkCommand(u"更改源", [&] { QTimer::singleShot(0, &window, [&] { chooseFile(alternate); }); }));
+    QCOMPARE(result(editor->workbook(), editor->results(), 0, u"D3"), Value::numeric(95));
+    QCOMPARE(localWorkbookLinkPath(editor->workbook().links.first().target), alternate);
+    editor->goTo(u"C5"_s);
+    input->setText(u"='[年度 预算.xlsx]年 报'!$A$1"_s);
+    input->setModified(true);
+    QTest::keyClick(input, Qt::Key_Return);
+    QCOMPARE(editor->workbook().links.size(), 2);
+    QCOMPARE(editor->workbook().sheets.first().cell({4, 2}).formula, u"'[2]年 报'!$A$1"_s);
+    QVERIFY(linkCommand(u"断开链接", [&] {
+        QTimer::singleShot(0, &window, [] {
+            auto *confirm = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            confirm->button(QMessageBox::Yes)->click();
+        });
+    }));
+    QCOMPARE(editor->workbook().links.size(), 1);
+    QVERIFY(editor->workbook().sheets.first().cell({2, 3}).formula.isEmpty());
+    QCOMPARE(editor->workbook().sheets.first().cell({2, 3}).value, Value::numeric(95));
+    QCOMPARE(editor->workbook().sheets.first().cell({4, 2}).formula, u"'[1]年 报'!$A$1"_s);
+    QCOMPARE(result(editor->workbook(), editor->results(), 0, u"C5"), Value::numeric(40));
+    editor->history()->undo();
+    QCOMPARE(editor->workbook().links.size(), 2);
+    QCOMPARE(result(editor->workbook(), editor->results(), 0, u"D3"), Value::numeric(95));
+}
+
+void SpreadsheetTests::workbookModel()
+{
+    auto book = Workbook::blank();
+    QCOMPARE(book.addSheet(u"数据 表"_s), 1);
+    QCOMPARE(book.addSheet(u"汇总"_s), 2);
+    QCOMPARE(book.addSheet(u"sheet1"_s), -1);
+    QCOMPARE(book.addSheet(u"__so_editables"_s), -1);
+    enter(book, 1, u"B2", u"9"_s);
+    enter(book, 2, u"A1", u"='数据 表'!$B$2"_s);
+
+    QVERIFY(!book.renameSheet(1, u"Sheet1"_s));
+    QVERIFY(book.renameSheet(1, u" 月度'数据 "_s));
+    QCOMPARE(book.sheets.at(2).cell({0, 0}).formula, u"'月度''数据'!$B$2"_s);
+    QVERIFY(book.moveSheet(1, 0));
+    QCOMPARE(book.active, 2);
+    QVERIFY(book.moveSheet(2, 1));
+    QCOMPARE(book.active, 1);
+    QCOMPARE(result(book, calculate(book), 1, u"A1"), Value::numeric(9));
+
+    QVERIFY(book.setSheetVisibility(0, Sheet::Hidden));
+    QVERIFY(!book.setActiveSheet(0));
+    QCOMPARE(book.active, 1);
+    QVERIFY(book.deleteSheet(0));
+    QCOMPARE(book.active, 0);
+    QCOMPARE(book.sheets.at(0).name, u"汇总"_s);
+    QCOMPARE(result(book, calculate(book), 0, u"A1"), Value::error(u"#REF!"_s));
+    QVERIFY(book.setSheetVisibility(0, Sheet::Hidden));
+    QCOMPARE(book.active, 1);
+    QVERIFY(!book.setSheetVisibility(1, Sheet::Hidden));
+    QVERIFY(!book.deleteSheet(1));
+
+    book.protectedDocument = true;
+    QCOMPARE(book.addSheet(), -1);
+    QVERIFY(!book.renameSheet(1, u"已锁定"_s));
+    QVERIFY(!book.moveSheet(0, 1));
+    QVERIFY(!book.setSheetVisibility(0, Sheet::Visible));
+    QCOMPARE(book.shiftSheet(1, Sheet::Axis::Row, 0, 1), Sheet::ShiftResult::ReadOnly);
+}
+
+void SpreadsheetTests::sheetModel()
+{
+    auto book = Workbook::blank();
+    QCOMPARE(book.addSheet(u"汇总"_s), 1);
+    auto &data = book.sheets[0];
+    data.columnStyles.insert(1, book.registerStyle({.bold = true}));
+    data.rowStyles.insert(4, book.registerStyle({.italic = true}));
+    data.rowHeights.insert(4, 46);
+    data.hiddenRows.insert(3);
+    enter(book, 0, u"A2", u"15"_s);
+    enter(book, 0, u"B3", u"已有内容"_s);
+    enter(book, 0, u"C5", u"21"_s);
+    enter(book, 1, u"A1", u"=Sheet1!$C$5"_s);
+    const auto merge = Range::parse(u"A2:B4");
+    QCOMPARE(data.mergeCells(merge), Sheet::MergeResult::Occupied);
+    data.setCell({2, 1}, data.cell({3, 1}));
+    QCOMPARE(data.mergeCells(merge), Sheet::MergeResult::Merged);
+    QVERIFY(!data.addMerge(Range::parse(u"B4:C5")));
+    QCOMPARE(data.anchor({3, 1}), (Address{1, 0}));
+
+    const auto snapshot = book;
+    QCOMPARE(book.shiftSheet(0, Sheet::Axis::Row, 1, -1), Sheet::ShiftResult::Changed);
+    const auto &shifted = book.sheets.at(0);
+    QCOMPARE(shifted.merges().first().name(), u"A2:B3"_s);
+    QCOMPARE(shifted.cell({1, 0}).value, Value::numeric(15));
+    QCOMPARE(shifted.cell({3, 2}).value, Value::numeric(21));
+    QCOMPARE(shifted.rowHeights.value(3), 46);
+    QCOMPARE(shifted.rowStyles.value(3), snapshot.sheets.at(0).rowStyles.value(4));
+    QVERIFY(shifted.hiddenRows.contains(2));
+    QCOMPARE(book.sheets.at(1).cell({0, 0}).formula, u"Sheet1!$C$4"_s);
+    QCOMPARE(result(book, calculate(book), 1, u"A1"), Value::numeric(21));
+    QCOMPARE(snapshot.sheets.at(0).merges().first(), merge);
+    QCOMPARE(snapshot.sheets.at(1).cell({0, 0}).formula, u"Sheet1!$C$5"_s);
+
+    book.sheets[0].setCell({0, MaxColumns - 1}, Cell{.style = 1});
+    const auto beforeOverflow = book.sheets.at(0).cells();
+    QCOMPARE(book.shiftSheet(0, Sheet::Axis::Column, 0, 1), Sheet::ShiftResult::WouldOverflow);
+    QCOMPARE(book.sheets.at(0).cells(), beforeOverflow);
+    QCOMPARE(book.sheets[0].setHidden(Sheet::Axis::Column, 0, 0, false), Sheet::VisibilityResult::Unchanged);
+    QCOMPARE(book.sheets[0].setHidden(Sheet::Axis::Column, 0, MaxColumns - 1, true),
+             Sheet::VisibilityResult::WouldHideAll);
+    QVERIFY(book.sheets[0].unmerge(Range::parse(u"B3")));
+
+    QList<Address> found;
+    forEachCell(book.sheets.at(0), Range::parse(u"C1:C10"), [&](Address at, const Cell &) { found.append(at); });
+    QCOMPARE(found, QList<Address>({{3, 2}}));
+}
+
+void SpreadsheetTests::typedCellInput()
+{
+    auto book = Workbook::blank();
+    const auto percent = inputCell(book, {}, u"12.5%"_s);
+    QCOMPARE(percent.value, Value::numeric(0.125));
+    QCOMPARE(book.style(percent.style).numberFormat, u"0.0%"_s);
+    QCOMPARE(cellInputText(book, percent), u"12.5%"_s);
+    QCOMPARE(inputCell(book, percent, u"25"_s).value, Value::numeric(0.25));
+
+    const auto money = inputCell(book, {}, u"¥1,280.50"_s);
+    QCOMPARE(money.value, Value::numeric(1280.5));
+    QCOMPARE(displayValue(money.value, book.style(money.style), false), u"¥1,280.50"_s);
+    QCOMPARE(inputCell(book, {}, u"¥12,80"_s).value, Value::string(u"¥12,80"_s));
+    QCOMPARE(inputCell(book, {}, u"'00123"_s).value, Value::string(u"00123"_s));
+
+    const auto date = inputCell(book, {}, u"1900年3月1日"_s);
+    QCOMPARE(date.value, Value::numeric(61));
+    QCOMPARE(cellInputText(book, date), u"1900-03-01"_s);
+    QCOMPARE(inputCell(book, {}, u"1900-02-29"_s).value, Value::numeric(60));
+    QCOMPARE(inputCell(book, {}, u"2025-02-29"_s).value, Value::string(u"2025-02-29"_s));
+    book.date1904 = true;
+    const auto dateTime = inputCell(book, {}, u"1904/1/1 12:00"_s);
+    QCOMPARE(dateTime.value, Value::numeric(0.5));
+    QCOMPARE(displayValue(dateTime.value, book.style(dateTime.style), true), u"1904-01-01 12:00"_s);
+    QCOMPARE(cellInputText(book, dateTime), u"1904-01-01 12:00:00"_s);
+    QCOMPARE(inputCell(book, {}, u"12:00"_s).value, Value::numeric(0.5));
+
+    const auto rawFormula = inputCell(book, {}, u"=A1+B1"_s, CellInputSource::Csv);
+    QVERIFY(rawFormula.formula.isEmpty());
+    QCOMPARE(rawFormula.value, Value::string(u"=A1+B1"_s));
+    QCOMPARE(inputCell(book, {}, u"'00123"_s, CellInputSource::Csv).value, Value::string(u"'00123"_s));
+    QCOMPARE(inputCell(book, {}, u"2026-12-04"_s, CellInputSource::Csv).value, Value::string(u"2026-12-04"_s));
+}
+
+void SpreadsheetTests::delimitedText()
+{
+    const TextRows expected{{u"甲,乙"_s, u"有\"引号\""_s}, {u"第一行\n第二行"_s, u""_s}};
+    TextRows decoded;
+    QString error;
+    QVERIFY2(parseDelimited(writeDelimited(expected, u','), u',', decoded, error), qPrintable(error));
+    QCOMPARE(decoded, expected);
+    QVERIFY(!parseDelimited(u"\"未关闭"_s, u',', decoded, error));
+}
+
+void SpreadsheetTests::roundTrip()
+{
+    auto book = Workbook::blank();
+    book.sheets.append(Sheet(u"汇总"_s));
+    book.sheets.append(Sheet(u"隐藏"_s));
+    book.sheets[2].visibility = Sheet::Hidden;
+    book.active = 1;
+    book.date1904 = true;
+    enter(book, 0, u"A1", u"12"_s);
+    enter(book, 0, u"A2", u"20"_s);
+    enter(book, 1, u"B2", u"=SUM(Sheet1!A1:A2)"_s);
+    enter(book, 1, u"A3", u"1904/1/1 06:00"_s);
+    enter(book, 1, u"B3", u"12.5%"_s);
+    enter(book, 1, u"B6", u"TRUE"_s);
+    const QString escaped = u" 中文 _x000D_ \r\nemoji 🙂 "_s;
+    book.sheets[1].setCell({8, 0}, Cell{.value = Value::string(escaped)});
+    QVERIFY(book.sheets[1].addMerge(Range::parse(u"A9:C10")));
+    book.sheets[1].columnWidths.insert(0, 143);
+    book.sheets[1].rowHeights.insert(8, 44);
+    book.sheets[1].hiddenRows.insert(11);
+    book.sheets[1].hiddenColumns.insert(5);
+    book.sheets[1].gridLines = false;
+    book.sheets[1].zoom = 125;
+    auto style = book.style(0);
+    style.bold = true;
+    style.background = QColor(u"#ccffdd"_s);
+    style.foreground = QColor(u"#005544"_s);
+    style.horizontal = Qt::AlignRight;
+    style.numberFormat = u"#,##0.00"_s;
+    style.bottom = {u"thin"_s, QColor(u"#005544"_s)};
+    const auto id = book.registerStyle(style);
+    book.sheets[1].columnStyles.insert(5, id);
+    book.sheets[1].rowStyles.insert(6, 0);
+    book.sheets[1].setCell({0, 5}, {});
+    auto total = book.sheets.at(1).cell({1, 1});
+    total.style = id;
+    book.sheets[1].setCell({1, 1}, total);
+
+    QTemporaryDir dir;
+    const auto path = dir.filePath(u"回归工作簿.xlsx"_s);
+    QString error;
+    QVERIFY2(writeXlsx(path, book, calculate(book), error), qPrintable(error));
+    Workbook reopened;
+    QVERIFY2(readXlsx(path, reopened, error), qPrintable(error));
+    QCOMPARE(reopened.active, 1);
+    QVERIFY(reopened.date1904);
+    QVERIFY(reopened.compatibility.isEmpty());
+    QCOMPARE(reopened.sheets.at(2).visibility, Sheet::Hidden);
+    const auto &sheet = reopened.sheets.at(1);
+    QCOMPARE(sheet.cell({8, 0}).value, Value::string(escaped));
+    QCOMPARE(sheet.cell({5, 1}).value, Value::boolean(true));
+    QCOMPARE(sheet.cell({2, 0}).value, Value::numeric(0.25));
+    QCOMPARE(cellInputText(reopened, sheet.cell({2, 0})), u"1904-01-01 06:00:00"_s);
+    QCOMPARE(sheet.cell({2, 1}).value, Value::numeric(0.125));
+    QCOMPARE(cellInputText(reopened, sheet.cell({2, 1})), u"12.5%"_s);
+    QCOMPARE(sheet.cell({0, 5}).style, 0);
+    QCOMPARE(sheet.cell({6, 5}).style, 0);
+    QCOMPARE(sheet.cell({7, 5}).style, id);
+    QCOMPARE(sheet.cell({1, 1}).formula, u"SUM(Sheet1!A1:A2)"_s);
+    QCOMPARE(sheet.cell({1, 1}).savedResult, Value::numeric(32));
+    QCOMPARE(result(reopened, calculate(reopened), 1, u"B2"), Value::numeric(32));
+    QCOMPARE(displayValue(sheet.cell({1, 1}).savedResult, reopened.style(id), true), u"32.00"_s);
+    QCOMPARE(reopened.style(id).background, style.background);
+    QCOMPARE(reopened.style(id).bottom, style.bottom);
+    QCOMPARE(sheet.merges(), book.sheets.at(1).merges());
+    QCOMPARE(sheet.columnWidths.value(0), 143);
+    QCOMPARE(sheet.rowHeights.value(8), 44);
+    QVERIFY(sheet.hiddenRows.contains(11));
+    QVERIFY(sheet.hiddenColumns.contains(5));
+    QCOMPARE(sheet.zoom, 125);
+    QVERIFY(!sheet.gridLines);
+}
+
+void SpreadsheetTests::sharedFormulaAndCompatibility()
+{
+    QTemporaryDir dir;
+    auto book = Workbook::blank();
+    const auto path = dir.filePath(u"shared.xlsx"_s);
+    QString error;
+    QVERIFY2(writeXlsx(path, book, calculate(book), error), qPrintable(error));
+    ZipPackage parts;
+    QVERIFY2(readZip(path, parts, error), qPrintable(error));
+    parts[u"xl/worksheets/sheet1.xml"_s] = R"XML(
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetViews><sheetView workbookViewId="0"><pane ySplit="1" state="split"/></sheetView></sheetViews>
+  <sheetData>
+<row r="1"><c r="A1"><v>5</v></c><c r="B1"><f t="shared" si="0" ref="B1:B2">A1*2</f><v>10</v></c></row>
+<row r="2"><c r="A2"><v>11</v></c><c r="B2"><f t="shared" si="0"/><v>22</v></c></row>
+  </sheetData>
+  <autoFilter ref="A1:B2"><filterColumn colId="0"><customFilters><customFilter operator="greaterThan" val="3"/></customFilters></filterColumn></autoFilter>
+</worksheet>)XML";
+    QVERIFY2(writeZip(path, parts, error), qPrintable(error));
+    QVERIFY2(readXlsx(path, book, error), qPrintable(error));
+    QCOMPARE(book.sheets.at(0).cell({1, 1}).formula, u"A2*2"_s);
+    QCOMPARE(result(book, calculate(book), 0, u"B2"), Value::numeric(22));
+    QVERIFY(book.compatibility.contains(u"拆分窗格"_s));
+    QVERIFY(book.compatibility.contains(u"高级筛选或排序设置"_s));
+    parts[u"xl/worksheets/sheet1.xml"_s].replace("</sheetData>", "</sheetData><sheetProtection sheet=\"1\"/>");
+    QVERIFY2(writeZip(path, parts, error), qPrintable(error));
+    QVERIFY2(readXlsx(path, book, error), qPrintable(error));
+    QVERIFY(book.protectedDocument);
+    QVERIFY(!writeXlsx(path, book, calculate(book), error));
+}
+
+void SpreadsheetTests::nativeEditAndHistory()
+{
+    MainWindow window;
+    window.show();
+    auto *editor = window.findChild<SpreadsheetEditor *>();
+    auto *view = window.findChild<SheetView *>();
+    auto *formula = window.findChild<QLineEdit *>(u"formulaInput"_s);
+    QVERIFY(editor && view && formula);
+    view->setFocus();
+    QApplication::processEvents();
+    QTest::keyClick(view, Qt::Key_1);
+    auto *inlineEditor = view->findChild<QLineEdit *>(u"cellEdit"_s);
+    QVERIFY(inlineEditor);
+    QTest::keyClick(inlineEditor, Qt::Key_2);
+    QCOMPARE(inlineEditor->text(), u"12"_s);
+    QTest::keyClick(inlineEditor, Qt::Key_Return);
+    QApplication::processEvents();
+    QCOMPARE(editor->workbook().sheets.at(0).cell({0, 0}).value, Value::numeric(12));
+
+    editor->goTo(u"B1"_s);
+    formula->setFocus();
+    QTest::keyClicks(formula, "=A1*2");
+    QTest::keyClick(formula, Qt::Key_Return);
+    QCOMPARE(result(editor->workbook(), editor->results(), 0, u"B1"), Value::numeric(24));
+
+    editor->goTo(u"C1"_s);
+    formula->setFocus();
+    QTest::keyClicks(formula, "12.5%");
+    QTest::keyClick(formula, Qt::Key_Return);
+    QCOMPARE(editor->workbook().sheets.at(0).cell({0, 2}).value, Value::numeric(0.125));
+    QCOMPARE(view->currentAddress(), Address::parse(u"C2"));
+    editor->goTo(u"C1"_s);
+    QCOMPARE(formula->text(), u"12.5%"_s);
+    editor->history()->undo();
+    QCOMPARE(editor->workbook().sheets.at(0).cell({0, 2}).value, Value{});
+    editor->history()->redo();
+    QCOMPARE(formula->text(), u"12.5%"_s);
+
+    editor->goTo(u"A2"_s);
+    editor->focusGrid();
+    QInputMethodEvent ime;
+    ime.setCommitString(u"原生表格"_s);
+    QCoreApplication::sendEvent(view, &ime);
+    inlineEditor = qobject_cast<QLineEdit *>(QApplication::focusWidget());
+    QVERIFY(inlineEditor);
+    QTest::keyClick(inlineEditor, Qt::Key_Return);
+    QApplication::processEvents();
+    QCOMPARE(editor->workbook().sheets.at(0).cell({1, 0}).value, Value::string(u"原生表格"_s));
+
+    editor->goTo(u"A1:B2"_s);
+    editor->copy();
+    editor->goTo(u"A3"_s);
+    editor->paste();
+    QCOMPARE(result(editor->workbook(), editor->results(), 0, u"B3"), Value::numeric(24));
+    editor->history()->undo();
+    QCOMPARE(result(editor->workbook(), editor->results(), 0, u"B3"), Value{});
+    editor->history()->redo();
+    QCOMPARE(result(editor->workbook(), editor->results(), 0, u"B3"), Value::numeric(24));
+
+    editor->goTo(u"A1"_s);
+    editor->changeAxis(true, true);
+    QCOMPARE(editor->workbook().sheets.at(0).cell({1, 1}).formula, u"A2*2"_s);
+    QCOMPARE(result(editor->workbook(), editor->results(), 0, u"B2"), Value::numeric(24));
+    editor->history()->undo();
+    QCOMPARE(result(editor->workbook(), editor->results(), 0, u"B1"), Value::numeric(24));
+    editor->addSheet();
+    QCOMPARE(editor->workbook().active, 1);
+    editor->history()->undo();
+    QCOMPARE(editor->workbook().sheets.size(), 1);
+    editor->history()->redo();
+    QCOMPARE(editor->workbook().sheets.size(), 2);
+}
+
+void SpreadsheetTests::inlineEditorPaint()
+{
+    auto book = Workbook::blank();
+    auto &sheet = book.sheets[0];
+    sheet.defaultColumnWidth = 70;
+    sheet.defaultRowHeight = 24;
+    const QColor fill(u"#dceafb"_s);
+    const QColor ink(u"#213c71"_s);
+    const int style = book.registerStyle({.foreground = ink, .background = fill, .horizontal = Qt::AlignRight});
+    enter(book, 0, u"D3", u"42"_s);
+    auto cell = sheet.cell({2, 3});
+    cell.style = style;
+    sheet.setCell({2, 3}, cell);
+    QVERIFY(sheet.addMerge(Range::parse(u"B5:C6")));
+
+    MainWindow window;
+    auto *editor = window.findChild<SpreadsheetEditor *>();
+    auto *view = window.findChild<SheetView *>();
+    QVERIFY(editor && view);
+    editor->setWorkbook(book);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    const auto edit = [&](const QString &address) -> QLineEdit * {
+        editor->goTo(address);
+        QTest::keyClick(view, Qt::Key_F2);
+        QApplication::processEvents();
+        return qobject_cast<QLineEdit *>(QApplication::focusWidget());
+    };
+    const auto cellRect = [&] { return view->visualRect(view->currentIndex()); };
+    const auto bounds = [&] { return cellRect().adjusted(-1, -1, 0, 0); };
+    const auto caret = [](QLineEdit *line) {
+        return line->inputMethodQuery(Qt::ImCursorRectangle).toRect().translated(line->pos());
+    };
+    const auto paint = [&] { return view->viewport()->grab(); };
+    const auto frameColor = QColor(u"#147653"_s);
+    const auto checkFrame = [&](const QRect &rect, const QColor &background) {
+        const auto frame = paint();
+        const auto image = frame.toImage();
+        const auto scale = frame.devicePixelRatio();
+        const auto pixel = [&](QPoint point) { return image.pixelColor(point * scale); };
+        QCOMPARE(pixel({rect.left(), rect.center().y()}), frameColor);
+        QCOMPARE(pixel({rect.right(), rect.center().y()}), frameColor);
+        QCOMPARE(pixel({rect.center().x(), rect.top()}), frameColor);
+        QCOMPARE(pixel({rect.center().x(), rect.bottom()}), frameColor);
+        QCOMPARE(pixel({rect.left() + 2, rect.center().y()}), background);
+        QCOMPARE(pixel({rect.center().x(), rect.top() + 2}), background);
+    };
+
+    auto *line = edit(u"B2"_s);
+    QVERIFY(line && line->objectName() == u"cellEdit");
+    const auto initialBounds = bounds();
+    QCOMPARE(line->geometry(), initialBounds);
+    QCOMPARE(line->cursor().shape(), Qt::IBeamCursor);
+    QVERIFY(qAbs(caret(line).center().x() - (cellRect().left() + 6)) <= 1);
+    checkFrame(initialBounds, Qt::white);
+
+    line->insert(QString(24, u'W'));
+    const auto extended = line->geometry();
+    QCOMPARE(extended.topLeft(), initialBounds.topLeft());
+    QCOMPARE(extended.bottom(), initialBounds.bottom());
+    QVERIFY(extended.right() > initialBounds.right());
+    checkFrame(extended, Qt::white);
+    const auto expanded = paint();
+    const auto expandedImage = expanded.toImage();
+    for (int y = initialBounds.top() + 2; y < initialBounds.bottom() - 1; ++y)
+        QVERIFY(expandedImage.pixelColor(QPoint(initialBounds.right(), y) * expanded.devicePixelRatio()) != frameColor);
+    QTest::keyClick(line, Qt::Key_Escape);
+    QCOMPARE(editor->workbook().sheets.first().cell({1, 1}).value, Value{});
+
+    line = edit(u"D3"_s);
+    QVERIFY(line && line->objectName() == u"cellEdit");
+    QCOMPARE(line->geometry(), bounds());
+    QVERIFY(line->alignment().testFlag(Qt::AlignRight));
+    QCOMPARE(line->palette().color(QPalette::Text), ink);
+    QVERIFY(qAbs(caret(line).center().x() - (cellRect().right() - 6)) <= 2);
+    checkFrame(bounds(), fill);
+    QTest::keyClick(line, Qt::Key_Escape);
+
+    line = edit(u"B5"_s);
+    QVERIFY(line && line->objectName() == u"cellEdit");
+    QCOMPARE(line->geometry(), bounds());
+    checkFrame(bounds(), Qt::white);
+    QTest::keyClick(line, Qt::Key_Escape);
+}
+
+void SpreadsheetTests::selectionOutlineRepaint()
+{
+    auto book = Workbook::blank();
+    book.sheets[0].defaultColumnWidth = 30;
+    book.sheets[0].defaultRowHeight = 12;
+    const auto results = calculate(book);
+    SheetModel model(book, results, nullptr);
+    SheetView view(nullptr);
+    view.setModel(&model);
+    view.applyGeometry(book.sheets.first());
+    view.resize(390, 390);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    auto *viewport = view.viewport();
+    const auto cell = [&](int row, int column) { return view.visualRect(model.index(row, column)); };
+    const auto dragTo = [&](const QPoint &point) {
+        QMouseEvent move(QEvent::MouseMove, point, viewport->mapToGlobal(point),
+                         Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(viewport, &move);
+        QApplication::processEvents();
+    };
+    const auto pixel = [&](const QPoint &point) {
+        // Read the backing store. QWidget::grab would repaint the viewport and hide stale edges.
+        const auto frame = view.windowHandle()->screen()->grabWindow(view.winId());
+        const auto position = viewport->mapTo(&view, point) * frame.devicePixelRatio();
+        return frame.rect().contains(position) ? frame.toImage().pixelColor(position) : QColor{};
+    };
+
+    const QColor outline(u"#147653"_s);
+    const auto start = cell(1, 1).center();
+    const auto oldBottom = QPoint(cell(11, 3).center().x(), view.rowViewportPosition(12) - 2);
+    const auto newBottom = QPoint(cell(6, 2).center().x(), view.rowViewportPosition(7) - 2);
+    const auto innerRight = QPoint(view.columnViewportPosition(4) - 2, cell(3, 3).center().y());
+    QTest::mousePress(viewport, Qt::LeftButton, Qt::NoModifier, start);
+    dragTo(cell(6, 3).center());
+    QCOMPARE(view.selectedRange(), Range::parse(u"B2:D7"));
+    QCOMPARE(pixel(newBottom), outline);
+    QCOMPARE(pixel(innerRight), outline);
+
+    dragTo(cell(11, 5).center());
+    QCOMPARE(view.selectedRange(), Range::parse(u"B2:F12"));
+    QCOMPARE(pixel(oldBottom), outline);
+    QVERIFY(pixel(newBottom) != outline);
+    QVERIFY(pixel(innerRight) != outline);
+
+    dragTo(cell(6, 3).center());
+    QCOMPARE(view.selectedRange(), Range::parse(u"B2:D7"));
+    QCOMPARE(pixel(newBottom), outline);
+    QVERIFY(pixel(oldBottom) != outline);
+    QTest::mouseRelease(viewport, Qt::LeftButton, Qt::NoModifier, cell(6, 3).center());
+
+    view.verticalScrollBar()->setValue(11);
+    QApplication::processEvents();
+    const auto scrolledBottom = QPoint(cell(6, 2).center().x(), view.rowViewportPosition(7) - 2);
+    QCOMPARE(pixel(scrolledBottom), outline);
+    QVERIFY(pixel(newBottom) != outline);
+
+    QTest::mouseClick(viewport, Qt::LeftButton, Qt::NoModifier, cell(0, 7).center());
+    QApplication::processEvents();
+    QCOMPARE(view.selectedRange(), Range::parse(u"H1"));
+    QVERIFY(pixel(scrolledBottom) != outline);
+
+    view.setClipboardOutline(Range::parse(u"B2:D7"));
+    QApplication::processEvents();
+    const auto copyEdge = [&](int x) {
+        const QPoint point(cell(6, 2).left() + x, scrolledBottom.y());
+        return pixel(point) == outline || pixel(point + QPoint(0, 1)) == outline;
+    };
+    int edgePixels = 0;
+    for (int x = 0; x < 18; ++x)
+        edgePixels += copyEdge(x);
+    QVERIFY(edgePixels > 0 && edgePixels < 18);
+    QTest::keyClick(&view, Qt::Key_Escape);
+    QApplication::processEvents();
+    for (int x = 0; x < 18; ++x)
+        QVERIFY(!copyEdge(x));
+}
+
+void SpreadsheetTests::singleCellSelectionPaint()
+{
+    auto book = Workbook::blank();
+    auto &sheet = book.sheets[0];
+    sheet.defaultColumnWidth = 32;
+    sheet.defaultRowHeight = 16;
+    const QColor borderColor(u"#344c43"_s);
+    const Border border{u"thin"_s, borderColor};
+    const auto style = book.registerStyle({.top = border, .right = border, .bottom = border, .left = border});
+    for (int row = 0; row < 8; ++row) {
+        for (int column = 0; column < 5; ++column)
+            sheet.setCell({row, column}, Cell{.style = style});
+    }
+
+    const auto results = calculate(book);
+    SheetModel model(book, results, nullptr);
+    SheetView view(nullptr);
+    view.setModel(&model);
+    view.applyGeometry(sheet);
+    view.resize(385, 275);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    auto *viewport = view.viewport();
+    const auto select = [&](int row, int column) {
+        QTest::mouseClick(viewport, Qt::LeftButton, Qt::NoModifier, view.visualRect(model.index(row, column)).center());
+        QApplication::processEvents();
+    };
+    const auto snapshot = [&] { return view.windowHandle()->screen()->grabWindow(view.winId()); };
+    const auto origin = viewport->mapTo(&view, QPoint());
+    const auto rect = view.visualRect(model.index(4, 2));
+    const QRect corner(rect.bottomRight() - QPoint(6, 6), QSize(13, 13));
+
+    select(1, 1);
+    const auto baseline = snapshot();
+    const auto scale = baseline.devicePixelRatio();
+    const QRect backingCorner((origin + corner.topLeft()) * scale, corner.size() * scale);
+    QVERIFY(baseline.rect().contains(backingCorner));
+    const auto originalCorner = baseline.toImage().copy(backingCorner);
+    select(4, 2);
+    QCOMPARE(view.selectedRange(), Range::parse(u"C5"));
+    const auto selected = snapshot().toImage();
+    QVERIFY(selected.copy(backingCorner) != originalCorner);
+    const QRect rightOfCell(rect.topRight() + QPoint(1, rect.height() - 7), QSize(6, 13));
+    const QRect handleOverhang((origin + rightOfCell.topLeft()) * scale, rightOfCell.size() * scale);
+    QVERIFY(selected.copy(handleOverhang) != baseline.toImage().copy(handleOverhang));
+    view.setGridToolActive(true);
+    QApplication::processEvents();
+    QCOMPARE(snapshot().toImage().copy(handleOverhang), baseline.toImage().copy(handleOverhang));
+    view.setGridToolActive(false);
+    QApplication::processEvents();
+    select(1, 1);
+    QCOMPARE(snapshot().toImage().copy(backingCorner), originalCorner);
+
+    const QColor outline(u"#147653"_s);
+    const auto pixel = [&](QPoint point) { return selected.pixelColor((origin + point) * scale); };
+    QCOMPARE(pixel({rect.left() - 1, rect.center().y()}), outline);
+    QCOMPARE(pixel({rect.center().x(), rect.top() - 1}), outline);
+    QCOMPARE(pixel({rect.right(), rect.center().y()}), outline);
+    QCOMPARE(pixel({rect.center().x(), rect.bottom()}), outline);
+    QCOMPARE(pixel({rect.left() - 1, rect.top() - 4}), borderColor);
+    QCOMPARE(pixel({rect.left() - 2, rect.center().y()}), QColor(Qt::white));
+    QCOMPARE(pixel(rect.center()), QColor(Qt::white));
+}
+
+void SpreadsheetTests::selectionGestures()
+{
+    auto book = Workbook::blank();
+    auto &sheet = book.sheets[0];
+    sheet.defaultColumnWidth = 48;
+    sheet.defaultRowHeight = 22;
+    sheet.hiddenRows.insert(4);
+    sheet.hiddenColumns.insert(2);
+    QVERIFY(sheet.addMerge(Range::parse(u"A2:B3")));
+    for (const auto location : {u"D1", u"E1", u"H1", u"E20"})
+        enter(book, 0, location, u"1"_s);
+    const auto results = calculate(book);
+    SheetModel model(book, results, nullptr);
+    SheetView view(nullptr);
+    view.resize(480, 370);
+    view.setModel(&model);
+    view.applyGeometry(sheet);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+    auto *port = view.viewport();
+    const auto center = [&](QStringView address) {
+        const auto at = Address::parse(address);
+        return view.visualRect(model.index(at.row, at.column)).center();
+    };
+    const auto drag = [&](QWidget *target, QPoint point) {
+        QMouseEvent move(QEvent::MouseMove, point, target->mapToGlobal(point),
+                         Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(target, &move);
+    };
+    QTest::mousePress(port, Qt::LeftButton, Qt::NoModifier, center(u"D6"));
+    drag(port, center(u"B1"));
+    QTest::mouseRelease(port, Qt::LeftButton, Qt::NoModifier, center(u"B1"));
+    QCOMPARE(view.selectedRange(), Range::parse(u"A1:D6"));
+    QCOMPARE(view.currentAddress(), Address::parse(u"D6"));
+    QCOMPARE(view.selectionFocus(), Address::parse(u"B1"));
+    QTest::keyClick(&view, Qt::Key_Down, Qt::ShiftModifier);
+    QCOMPARE(view.selectedRange(), Range::parse(u"A2:D6"));
+    QTest::keyClick(&view, Qt::Key_Right, Qt::ShiftModifier);
+    QCOMPARE(view.selectedRange(), Range::parse(u"D2:D6"));
+
+    QTest::mouseClick(port, Qt::LeftButton, Qt::NoModifier, center(u"D1"));
+    QTest::mouseClick(port, Qt::LeftButton, Qt::MetaModifier, center(u"H1"));
+    QCOMPARE(view.selectedRanges().size(), 2);
+    QTest::mouseClick(port, Qt::LeftButton, Qt::MetaModifier, center(u"H1"));
+    QCOMPARE(view.selectedRange(), Range::parse(u"D1"));
+    QCOMPARE(view.currentAddress(), Address::parse(u"D1"));
+    QTest::keyClick(&view, Qt::Key_Right, Qt::ControlModifier);
+    QCOMPARE(view.currentAddress(), Address::parse(u"E1"));
+    QTest::keyClick(&view, Qt::Key_Right, Qt::ControlModifier);
+    QCOMPARE(view.currentAddress(), Address::parse(u"H1"));
+    QTest::keyClick(&view, Qt::Key_End, Qt::ControlModifier);
+    QCOMPARE(view.currentAddress(), Address::parse(u"H20"));
+    QTest::keyClick(&view, Qt::Key_Home, Qt::ControlModifier);
+    QCOMPARE(view.currentAddress(), Address::parse(u"A1"));
+
+    auto *header = view.verticalHeader()->viewport();
+    const auto row = [&](int at) { return QPoint(20, view.rowViewportPosition(at) + view.rowHeight(at) / 2); };
+    QTest::mousePress(header, Qt::LeftButton, Qt::NoModifier, row(1));
+    drag(header, row(3));
+    QTest::mouseRelease(header, Qt::LeftButton, Qt::NoModifier, row(3));
+    QCOMPARE(view.selectedRange(), (Range{{1, 0}, {3, MaxColumns - 1}}));
+    QTest::keyClick(&view, Qt::Key_Down, Qt::ShiftModifier);
+    QCOMPARE(view.selectedRange(), (Range{{1, 0}, {5, MaxColumns - 1}}));
+    view.selectRange(Range::parse(u"D6:E8"));
+    QTest::keyClick(&view, Qt::Key_Space, Qt::ControlModifier);
+    QCOMPARE(view.selectedRange(), (Range{{0, 3}, {MaxRows - 1, 4}}));
+    QTest::keyClick(&view, Qt::Key_A, Qt::ControlModifier);
+    QCOMPARE(view.selectedRange().size(), qint64(MaxRows) * MaxColumns);
+
+    view.selectRange(Range::parse(u"H1"));
+    const auto start = center(u"H1");
+    const QPoint outside(start.x(), port->height() + 35);
+    QTest::mousePress(port, Qt::LeftButton, Qt::NoModifier, start);
+    drag(port, outside);
+    QTRY_VERIFY(view.verticalScrollBar()->value() > 0);
+    QTest::mouseRelease(port, Qt::LeftButton, Qt::NoModifier, outside);
+    QVERIFY(view.selectedRange().last.row > 10);
+    view.verticalScrollBar()->setValue(0);
+    sheet.freeze = {1, 1};
+    view.applyGeometry(sheet);
+    auto *corner = view.findChildren<SheetView *>().last();
+    QVERIFY(corner->isVisible());
+    const auto pinned = corner->visualRect(model.index(0, 0)).center();
+    QTest::mousePress(corner->viewport(), Qt::LeftButton, Qt::NoModifier, pinned);
+    const auto crossing = corner->viewport()->mapFromGlobal(port->mapToGlobal(center(u"D6")));
+    drag(corner->viewport(), crossing);
+    QTest::mouseRelease(corner->viewport(), Qt::LeftButton, Qt::NoModifier, crossing);
+    QCOMPARE(view.currentAddress(), Address::parse(u"A1"));
+    QCOMPARE(view.selectedRange(), Range::parse(u"A1:D6"));
+}
+
+void SpreadsheetTests::selectionPointerAlignment()
+{
+    auto book = Workbook::blank();
+    auto &sheet = book.sheets[0];
+    sheet.zoom = 125;
+    sheet.rowHeights.insert(6, 41);
+    sheet.hiddenRows.insert(2);
+    const auto results = calculate(book);
+    SheetModel model(book, results, nullptr);
+    SheetView view(nullptr);
+    view.resize(570, 420);
+    view.setModel(&model);
+    view.applyGeometry(sheet);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    view.verticalScrollBar()->setValue(19);
+
+    const auto mouse = [](QWidget *target, QEvent::Type type, QPointF point) {
+        const auto button = type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton;
+        const auto held = type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton;
+        QMouseEvent event(type, point, target->mapToGlobal(point), button, held, Qt::NoModifier);
+        QApplication::sendEvent(target, &event);
+    };
+    const auto click = [&](QWidget *target, QPointF point) {
+        mouse(target, QEvent::MouseButtonPress, point);
+        mouse(target, QEvent::MouseButtonRelease, point);
+    };
+    auto *port = view.viewport();
+    const int x = view.columnViewportPosition(2) + view.columnWidth(2) / 2;
+    const int boundary = view.rowViewportPosition(7);
+    QVERIFY(port->rect().contains(x, boundary));
+    click(port, {qreal(x), boundary - 0.25});
+    QCOMPARE(view.selectedRange(), Range::parse(u"C7"));
+    click(port, {qreal(x), boundary + 0.25});
+    QCOMPARE(view.selectedRange(), Range::parse(u"C8"));
+
+    const QPointF start(x, view.rowViewportPosition(4) + view.rowHeight(4) / 2);
+    mouse(port, QEvent::MouseButtonPress, start);
+    mouse(port, QEvent::MouseMove, {qreal(x), boundary - 0.25});
+    mouse(port, QEvent::MouseButtonRelease, {qreal(x), boundary - 0.25});
+    QCOMPARE(view.selectedRange(), Range::parse(u"C5:C7"));
+
+    const auto cursor = port->cursor();
+    QCOMPARE(cursor.shape(), Qt::BitmapCursor);
+    const auto artwork = cursor.pixmap().deviceIndependentSize();
+    QCOMPARE(cursor.hotSpot(), QPoint(int(artwork.width() / 2), int(artwork.height() / 2)));
+
+    sheet.freeze = {2, 1};
+    view.applyGeometry(sheet);
+    view.verticalScrollBar()->setValue(90);
+    const auto panes = view.findChildren<SheetView *>(QString{}, Qt::FindDirectChildrenOnly);
+    QCOMPARE(panes.size(), 3);
+    auto *top = panes.first();
+    QVERIFY(top->isVisible());
+    const auto pinnedX = top->columnViewportPosition(2) + top->columnWidth(2) / 2;
+    const auto pinnedEdge = top->rowViewportPosition(1) + top->rowHeight(1);
+    QCOMPARE(top->viewport()->height(), pinnedEdge);
+    click(top->viewport(), {qreal(pinnedX), pinnedEdge - 0.25});
+    QCOMPARE(view.selectedRange(), Range::parse(u"C2"));
+}
+
+void SpreadsheetTests::fillHandleAndFormulaCaret()
+{
+    auto book = Workbook::blank();
+    enter(book, 0, u"B2", u"2"_s);
+    enter(book, 0, u"B3", u"5"_s);
+    enter(book, 0, u"C2", u"=B2*$B$2"_s);
+    enter(book, 0, u"C3", u"=B3*$B$2"_s);
+    SpreadsheetEditor editor;
+    editor.resize(960, 620);
+    editor.setWorkbook(book);
+    editor.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&editor));
+    editor.activateWindow();
+    auto *view = editor.findChild<SheetView *>();
+    auto *formula = editor.findChild<QLineEdit *>(u"formulaInput"_s);
+    QVERIFY(view && formula);
+    auto *port = view->viewport();
+    const auto rect = [&](QStringView address) {
+        const auto at = Address::parse(address);
+        return view->visualRect(view->model()->index(at.row, at.column));
+    };
+    const auto move = [&](QPoint point, Qt::MouseButtons buttons) {
+        QMouseEvent event(QEvent::MouseMove, point, port->mapToGlobal(point), Qt::NoButton, buttons, Qt::NoModifier);
+        QApplication::sendEvent(port, &event);
+    };
+
+    editor.goTo(u"B2:C3"_s);
+    const auto handle = rect(u"C3").bottomRight();
+    move(rect(u"B2").center(), Qt::NoButton);
+    QCOMPARE(port->cursor().shape(), Qt::BitmapCursor);
+    move(handle, Qt::NoButton);
+    QCOMPARE(port->cursor().shape(), Qt::CrossCursor);
+    const auto bottom = rect(u"C6").center();
+    QTest::mousePress(port, Qt::LeftButton, Qt::NoModifier, handle);
+    move(bottom, Qt::LeftButton);
+    QCOMPARE(view->selectedRange(), Range::parse(u"B2:C3"));
+    QTest::mouseRelease(port, Qt::LeftButton, Qt::NoModifier, bottom);
+    QCOMPARE(view->selectedRange(), Range::parse(u"B2:C6"));
+    QCOMPARE(editor.workbook().sheets.first().cell(Address::parse(u"B6")).value, Value::numeric(14));
+    QCOMPARE(editor.workbook().sheets.first().cell(Address::parse(u"C6")).formula, u"B6*$B$2"_s);
+    QCOMPARE(result(editor.workbook(), editor.results(), 0, u"C6"), Value::numeric(28));
+    editor.history()->undo();
+    QCOMPARE(result(editor.workbook(), editor.results(), 0, u"C6"), Value{});
+    editor.history()->redo();
+    QCOMPARE(result(editor.workbook(), editor.results(), 0, u"C6"), Value::numeric(28));
+
+    editor.goTo(u"E2"_s);
+    formula->setFocus();
+    QTest::keyClicks(formula, "=SUM(");
+    QTest::mousePress(port, Qt::LeftButton, Qt::NoModifier, rect(u"B2").center());
+    move(rect(u"B6").center(), Qt::LeftButton);
+    QTest::mouseRelease(port, Qt::LeftButton, Qt::NoModifier, rect(u"B6").center());
+    QCOMPARE(view->currentAddress(), Address::parse(u"E2"));
+    QCOMPARE(formula->text(), u"=SUM(B2:B6"_s);
+    QTest::keyClick(formula, Qt::Key_F4);
+    QCOMPARE(formula->text(), u"=SUM($B$2:$B$6"_s);
+    QTest::keyClick(formula, Qt::Key_F4);
+    QCOMPARE(formula->text(), u"=SUM(B$2:B$6"_s);
+    QTest::keyClicks(formula, ")");
+    QTest::keyClick(formula, Qt::Key_Return);
+    QCOMPARE(result(editor.workbook(), editor.results(), 0, u"E2"), Value::numeric(40));
+
+    editor.goTo(u"E2"_s);
+    QTest::keyClick(view, Qt::Key_F2);
+    auto *inlineEditor = qobject_cast<QLineEdit *>(QApplication::focusWidget());
+    QVERIFY(inlineEditor && inlineEditor->objectName() == u"cellEdit");
+    QCOMPARE(inlineEditor->cursorPosition(), inlineEditor->text().size());
+    QVERIFY(!inlineEditor->hasSelectedText());
+    QTest::keyClicks(inlineEditor, "+");
+    QTest::mouseClick(port, Qt::LeftButton, Qt::NoModifier, rect(u"B2").center());
+    QCOMPARE(inlineEditor->text(), u"=SUM(B$2:B$6)+B2"_s);
+    QTest::keyClick(inlineEditor, Qt::Key_Tab);
+    QCOMPARE(view->currentAddress(), Address::parse(u"F2"));
+    QCOMPARE(result(editor.workbook(), editor.results(), 0, u"E2"), Value::numeric(42));
+    QTest::keyClick(view, Qt::Key_Backtab, Qt::ShiftModifier);
+    QCOMPARE(view->currentAddress(), Address::parse(u"E2"));
+
+    editor.goTo(u"B2"_s);
+    editor.toggleFreeze();
+    editor.goTo(u"A1"_s);
+    auto *pinned = qobject_cast<SheetView *>(QApplication::focusWidget());
+    QVERIFY(pinned && pinned != view);
+    QTest::keyClick(pinned, Qt::Key_F2);
+    inlineEditor = qobject_cast<QLineEdit *>(QApplication::focusWidget());
+    QVERIFY(inlineEditor && pinned->isAncestorOf(inlineEditor));
+    QTest::keyClick(inlineEditor, Qt::Key_Escape);
+    QTest::keyClick(pinned, Qt::Key_Right);
+    auto *topPane = qobject_cast<SheetView *>(QApplication::focusWidget());
+    QVERIFY(topPane && topPane != pinned && topPane != view);
+    QTest::keyClick(topPane, Qt::Key_Down);
+    QCOMPARE(QApplication::focusWidget(), view);
+    QCOMPARE(view->currentAddress(), Address::parse(u"B2"));
+}
+
+void SpreadsheetTests::formulaEditingAssistance()
+{
+    const auto nested = u"=IF(A1>0,SUM('地区,明细'!A1,RO"_s;
+    const auto context = formulaCaret(nested, nested.size());
+    QVERIFY(context.function && context.completion);
+    QCOMPARE(context.function->name, u"SUM");
+    QCOMPARE(context.argument, 1);
+    QCOMPARE(nested.mid(context.completion->start), u"RO"_s);
+    const auto quoted = uR"(=IF(TRUE,"A,""SUM)"_s;
+    const auto quotedContext = formulaCaret(quoted, quoted.size());
+    QVERIFY(quotedContext.function);
+    QCOMPARE(quotedContext.argument, 1);
+    QVERIFY(!quotedContext.completion.has_value());
+    QVERIFY(!canPointAtFormulaOperand(quoted, quoted.size(), quoted.size()));
+
+    SpreadsheetEditor editor;
+    editor.resize(940, 630);
+    editor.show();
+    editor.activateWindow();
+    QVERIFY(QTest::qWaitForWindowExposed(&editor));
+    auto *view = editor.findChild<SheetView *>();
+    auto *formula = editor.findChild<QLineEdit *>(u"formulaInput"_s);
+    QVERIFY(view && formula);
+    editor.goTo(u"D5"_s);
+    formula->setFocus();
+    QTest::keyClicks(formula, "=SU");
+    auto *suggestions = view->findChild<QListWidget *>(u"formulaSuggestions"_s);
+    auto *hint = view->findChild<QLabel *>(u"formulaArgumentHint"_s);
+    QVERIFY(suggestions && suggestions->isVisible() && hint);
+    QCOMPARE(suggestions->currentItem()->data(Qt::UserRole).toString(), u"SUM"_s);
+    QInputMethodEvent composing(u"中"_s, {});
+    QApplication::sendEvent(formula, &composing);
+    QVERIFY(!suggestions->isVisible());
+    QInputMethodEvent finishedComposition;
+    QApplication::sendEvent(formula, &finishedComposition);
+    QTRY_VERIFY(suggestions->isVisible());
+    QTest::keyClick(formula, Qt::Key_Escape);
+    QCOMPARE(formula->text(), u"=SU"_s);
+    QVERIFY(formula->hasFocus() && !suggestions->isVisible());
+    QTest::keyClicks(formula, "M");
+    QVERIFY(suggestions->isVisible());
+    QTest::keyClick(formula, Qt::Key_Tab);
+    QCOMPARE(formula->text(), u"=SUM()"_s);
+    QCOMPARE(formula->cursorPosition(), 5);
+    QVERIFY(hint->isVisible() && hint->text().contains(u"<b>数值1</b>"));
+    QTest::keyClick(formula, Qt::Key_Down);
+    QCOMPARE(formula->text(), u"=SUM(D6)"_s);
+    QTest::keyClick(formula, Qt::Key_Down, Qt::ShiftModifier);
+    QCOMPARE(formula->text(), u"=SUM(D6:D7)"_s);
+    QCOMPARE(view->currentAddress(), Address::parse(u"D5"));
+    QTest::keyClick(formula, Qt::Key_F4);
+    QCOMPARE(formula->text(), u"=SUM($D$6:$D$7)"_s);
+    QTest::keyClick(formula, Qt::Key_F2);
+    const auto point = formula->cursorPosition();
+    QTest::keyClick(formula, Qt::Key_Left);
+    QCOMPARE(formula->cursorPosition(), point - 1);
+    QCOMPARE(formula->text(), u"=SUM($D$6:$D$7)"_s);
+
+    formula->setText(u"=IF(A8>0,SUM(B8,C9),0)"_s);
+    formula->setModified(true);
+    formula->setCursorPosition(int(formula->text().indexOf(u"C9"_s)));
+    QVERIFY(hint->text().startsWith(u"SUM("));
+    QVERIFY(hint->text().contains(u"<b>[数值2]</b>"));
+    const auto colorAtTop = [view](QStringView address) {
+        const auto at = Address::parse(address);
+        const auto cell = view->visualRect(view->model()->index(at.row, at.column));
+        const auto shot = view->viewport()->grab();
+        const QPoint point(cell.center().x(), cell.top() - 1);
+        return shot.toImage().pixelColor(point * shot.devicePixelRatio());
+    };
+    QCOMPARE(colorAtTop(u"A8"), QColor(u"#2864b3"_s));
+    QCOMPARE(colorAtTop(u"B8"), QColor(u"#ad3456"_s));
+    QCOMPARE(colorAtTop(u"C9"), QColor(u"#644caf"_s));
+    QTest::keyClick(formula, Qt::Key_Escape);
+    QVERIFY(!hint->isVisible() && !suggestions->isVisible());
+    QVERIFY(colorAtTop(u"B8") != QColor(u"#ad3456"_s));
+    QVERIFY(editor.workbook().sheets.first().cell(Address::parse(u"D5")).formula.isEmpty());
+
+    editor.goTo(u"F4"_s);
+    formula->setFocus();
+    QTest::keyClicks(formula, "=RO");
+    QVERIFY(suggestions->isVisible() && suggestions->currentItem());
+    QTest::mouseClick(suggestions->viewport(), Qt::LeftButton, Qt::NoModifier,
+        suggestions->visualItemRect(suggestions->currentItem()).center());
+    QVERIFY(formula->hasFocus());
+    QCOMPARE(formula->text(), u"=ROUND()"_s);
+    QCOMPARE(view->currentAddress(), Address::parse(u"F4"));
+    QTest::keyClick(formula, Qt::Key_Escape);
+
+    editor.goTo(u"E2"_s);
+    editor.focusGrid();
+    QTest::keyClicks(view, "=");
+    auto *line = qobject_cast<QLineEdit *>(QApplication::focusWidget());
+    QVERIFY(line && line->objectName() == u"cellEdit");
+    QTest::keyClicks(line, "SU");
+    QVERIFY(suggestions->isVisible());
+    QTest::keyClick(line, Qt::Key_Tab);
+    QCOMPARE(line->text(), u"=SUM()"_s);
+    QCOMPARE(view->currentAddress(), Address::parse(u"E2"));
+    QTest::keyClicks(line, "42)");
+    QCOMPARE(line->text(), u"=SUM(42)"_s);
+    QTest::keyClick(line, Qt::Key_Return);
+    QCOMPARE(result(editor.workbook(), editor.results(), 0, u"E2"), Value::numeric(42));
+    QCOMPARE(view->currentAddress(), Address::parse(u"E3"));
+}
+
+void SpreadsheetTests::sharedCellBorders()
+{
+    auto book = Workbook::blank();
+    auto &sheet = book.sheets[0];
+    sheet.defaultColumnWidth = 44;
+    sheet.defaultRowHeight = 24;
+    const QColor red(u"#90251e"_s);
+    const QColor blue(u"#294c90"_s);
+    const QColor grid(u"#dce6e1"_s);
+    const Border primary{u"thin"_s, red};
+    const Border other{u"thin"_s, blue};
+    const auto setStyle = [&](QStringView address, const CellStyle &style) {
+        sheet.setCell(Address::parse(address), Cell{.style = book.registerStyle(style)});
+    };
+    setStyle(u"A1", {.top = primary, .right = primary, .bottom = primary, .left = primary});
+    setStyle(u"B1", {.left = other});
+    setStyle(u"A2", {.top = other});
+    setStyle(u"C1", {.right = primary});
+    setStyle(u"E1", {.left = other});
+    sheet.hiddenColumns.insert(3);
+    setStyle(u"F3", {.left = {u"double"_s, blue}});
+
+    QVERIFY(sheet.addMerge(Range::parse(u"A4:B6")));
+    setStyle(u"A4", {.top = primary, .right = primary, .bottom = primary, .left = primary});
+    setStyle(u"B5", {.right = other});
+    setStyle(u"B6", {.bottom = other});
+    for (int row = 3; row <= 5; ++row)
+        sheet.setCell({row, 2}, Cell{.style = book.registerStyle({.left = primary})});
+
+    const auto results = calculate(book);
+    SheetModel model(book, results, nullptr);
+    SheetView view(nullptr);
+    view.setModel(&model);
+    view.applyGeometry(sheet);
+    view.resize(440, 310);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    view.selectRange(Range::parse(u"H8"), false);
+
+    const auto shot = view.viewport()->grab();
+    const auto image = shot.toImage();
+    const int scale = qRound(shot.devicePixelRatio());
+    const auto x = [&](int column) { return view.columnViewportPosition(column); };
+    const auto y = [&](int row) { return view.rowViewportPosition(row); };
+    const auto cellCenter = [&](int row, int column) {
+        return QPoint(x(column) + view.columnWidth(column) / 2, y(row) + view.rowHeight(row) / 2);
+    };
+    const auto crossSection = [&](int boundary, int fixed, bool horizontal) {
+        QList<QColor> colors;
+        for (int i = -3 * scale; i < 3 * scale; ++i) {
+            const int p = boundary * scale + i;
+            colors.append(horizontal ? image.pixelColor(fixed * scale, p) : image.pixelColor(p, fixed * scale));
+        }
+        return colors;
+    };
+    const auto sharedVertical = crossSection(x(1), cellCenter(0, 0).y(), false);
+    QCOMPARE(sharedVertical.count(red), scale);
+    QCOMPARE(sharedVertical.count(QColor(Qt::white)), 5 * scale);
+    const auto sharedHorizontal = crossSection(y(1), cellCenter(0, 0).x(), true);
+    QCOMPARE(sharedHorizontal.count(red), scale);
+    QCOMPARE(sharedHorizontal.count(QColor(Qt::white)), 5 * scale);
+    const auto acrossHidden = crossSection(x(4), cellCenter(0, 2).y(), false);
+    QCOMPARE(acrossHidden.count(red), scale);
+    QCOMPARE(acrossHidden.count(QColor(Qt::white)), 5 * scale);
+
+    const auto doubleBorder = crossSection(x(5), cellCenter(2, 5).y(), false);
+    QCOMPARE(doubleBorder.count(blue), 2 * scale);
+    QCOMPARE(doubleBorder.at(2 * scale), QColor(Qt::white));
+    QCOMPARE(doubleBorder.count(grid), 0);
+
+    QCOMPARE(image.pixelColor(QPoint(x(1) - 1, cellCenter(4, 0).y()) * scale), QColor(Qt::white));
+    QCOMPARE(image.pixelColor(QPoint(cellCenter(3, 0).x(), y(4) - 1) * scale), QColor(Qt::white));
+    const auto mergeRight = crossSection(x(2), cellCenter(4, 2).y(), false);
+    QCOMPARE(mergeRight.count(blue), scale);
+    QCOMPARE(mergeRight.count(QColor(Qt::white)), 5 * scale);
+    const auto mergeBottom = crossSection(y(6), cellCenter(5, 1).x(), true);
+    QCOMPARE(mergeBottom.count(blue), scale);
+
+    const auto plainGrid = QPoint(x(6) - 1, cellCenter(1, 5).y()) * scale;
+    QCOMPARE(image.pixelColor(plainGrid), grid);
+    sheet.gridLines = false;
+    view.applyGeometry(sheet);
+    const auto withoutGrid = view.viewport()->grab().toImage();
+    QCOMPARE(withoutGrid.pixelColor(plainGrid), QColor(Qt::white));
+    QCOMPARE(withoutGrid.pixelColor(QPoint(x(1) - 1, cellCenter(0, 0).y()) * scale), red);
+}
+
+void SpreadsheetTests::homeFileRoundTrip()
+{
+    auto book = Workbook::blank();
+    auto &sheet = book.sheets[0];
+    enter(book, 0, u"A1", u"分类"_s);
+    enter(book, 0, u"B1", u"金额"_s);
+    enter(book, 0, u"A2", u"保留"_s);
+    enter(book, 0, u"A3", u"其他"_s);
+    enter(book, 0, u"B2", u"8"_s);
+    enter(book, 0, u"B3", u"12"_s);
+    sheet.freeze = {1, 1};
+    sheet.tables.append({Range::parse(u"A1:B3"), u"Table1"_s, u"TableStyleMedium4"_s});
+    sheet.filter = {sheet.tables.first().range, {{0, {u"保留"_s}}}};
+    sheet.hiddenRows.insert(2);
+    auto style = book.style(0);
+    style.rotation = -45;
+    style.indent = 2;
+    style.doubleUnderline = style.underline = true;
+    style.diagonalDown = true;
+    style.diagonal = {u"thin"_s, QColor(u"#345347"_s)};
+    auto annotated = sheet.cell({1, 1});
+    annotated.style = book.registerStyle(style);
+    annotated.note = u"金额复核\n第二行"_s;
+    annotated.noteAuthor = u"用户"_s;
+    sheet.setCell({1, 1}, annotated);
+    sheet.conditionalFormats.append({.range = Range::parse(u"B2:B3"), .kind = ConditionalFormat::Kind::Greater, .first = 10});
+    sheet.conditionalFormats.append({.range = Range::parse(u"A2:A3"), .kind = ConditionalFormat::Kind::Text, .text = u"保留"_s});
+    sheet.conditionalFormats.append({.range = Range::parse(u"D1:D2"), .kind = ConditionalFormat::Kind::ColorScale});
+    const QList<ThreadedComment> discussion{
+        {.id = u"{11111111-1111-1111-1111-111111111111}"_s,
+         .person = u"{22222222-2222-2222-2222-222222222222}"_s, .text = u"请核对"_s, .resolved = true},
+        {.id = u"{33333333-3333-3333-3333-333333333333}"_s,
+         .person = u"{22222222-2222-2222-2222-222222222222}"_s,
+         .parent = u"{11111111-1111-1111-1111-111111111111}"_s, .text = u"已复核"_s}
+    };
+    sheet.setCell({1, 3}, Cell{.comments = discussion});
+
+    QTemporaryDir dir;
+    const auto path = dir.filePath(u"原生功能区.xlsx"_s);
+    QString error;
+    QVERIFY2(writeXlsx(path, book, calculate(book), error), qPrintable(error));
+    Workbook reopened;
+    QVERIFY2(readXlsx(path, reopened, error), qPrintable(error));
+    QVERIFY2(reopened.compatibility.isEmpty(), qPrintable(reopened.compatibility.values().join(u'、')));
+    const auto &again = reopened.sheets.at(0);
+    QCOMPARE(again.freeze, sheet.freeze);
+    QCOMPARE(again.tables, sheet.tables);
+    QCOMPARE(again.filter, sheet.filter);
+    QCOMPARE(again.hiddenRows, sheet.hiddenRows);
+    auto rules = sheet.conditionalFormats;
+    rules[0].originalDifferentialId = 0;
+    rules[1].originalDifferentialId = 1;
+    QCOMPARE(again.conditionalFormats, rules);
+    QCOMPARE(again.cell({1, 1}).note, annotated.note);
+    QCOMPARE(again.cell({1, 1}).noteAuthor, annotated.noteAuthor);
+    QCOMPARE(again.cell({1, 3}).comments, discussion);
+    QVERIFY(!reopened.commentPeople.isEmpty());
+    const auto &reopenedStyle = reopened.style(again.cell({1, 1}).style);
+    QCOMPARE(reopenedStyle.rotation, -45);
+    QCOMPARE(reopenedStyle.indent, 2);
+    QVERIFY(reopenedStyle.doubleUnderline && reopenedStyle.diagonalDown);
+    QCOMPARE(reopenedStyle.diagonal, style.diagonal);
+}
+
+void SpreadsheetTests::homeRibbonCommands()
+{
+    MainWindow window;
+    window.resize(1550, 780);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *editor = window.findChild<SpreadsheetEditor *>();
+    auto *view = window.findChild<SheetView *>();
+    auto book = Workbook::blank();
+    enter(book, 0, u"A1", u"=6*7"_s);
+    enter(book, 0, u"A2", u"9"_s);
+    auto source = book.sheets.at(0).cell({0, 0});
+    source.note = u"核对数据"_s;
+    source.comments.append({.id = u"comment-test"_s, .person = u"person-test"_s, .text = u"核对数据"_s});
+    book.sheets[0].setCell({0, 0}, source);
+    QCOMPARE(inputCell(book, source, u"=7*6"_s).comments, source.comments);
+    QCOMPARE(inputCell(book, source, u"=7*6"_s).note, source.note);
+    editor->setWorkbook(book);
+    const auto button = [&](const QString &name) {
+        for (auto *item : window.findChildren<QToolButton *>()) {
+            if (item->accessibleName() == name)
+                return item;
+        }
+        return static_cast<QToolButton *>(nullptr);
+    };
+    const auto menuAction = [&](const QString &control, const QString &name) {
+        const auto *tool = button(control);
+        if (tool && tool->menu()) {
+            for (auto *action : tool->menu()->actions()) {
+                if (action->text() == name)
+                    return action;
+            }
+        }
+        return static_cast<QAction *>(nullptr);
+    };
+    auto *paste = button(u"粘贴"_s);
+    QVERIFY(paste && !paste->icon().isNull() && !paste->icon().pixmap(24, 24).isNull());
+    auto *conditional = button(u"条件格式"_s);
+    auto *table = button(u"套用表格格式"_s);
+    auto *cellStyles = button(u"单元格样式"_s);
+    QVERIFY(conditional && table && cellStyles);
+    auto *ribbonTabs = window.findChild<QTabBar *>(u"ribbonTabs"_s);
+    auto *ribbonPages = window.findChild<QStackedWidget *>(u"ribbonPages"_s);
+    QVERIFY(ribbonTabs && ribbonPages);
+    QCOMPARE(ribbonTabs->font().pixelSize(), 15);
+    auto *home = ribbonPages->currentWidget();
+    const auto homeHeight = ribbonPages->height();
+    const auto captions = home->findChildren<QLabel *>(u"ribbonCaption"_s);
+    QCOMPARE(captions.size(), 1);
+    QCOMPARE(captions.first()->text(), u"加载项"_s);
+    QVERIFY(homeHeight < 101);
+    ribbonTabs->setCurrentIndex(1);
+    QCOMPARE(ribbonPages->height(), 101);
+    QVERIFY(ribbonPages->currentWidget()->findChildren<QLabel *>(u"ribbonCaption"_s).isEmpty());
+    ribbonTabs->setCurrentIndex(0);
+    QApplication::processEvents();
+    QCOMPARE(ribbonPages->height(), homeHeight);
+    for (auto *tool : {conditional, table, cellStyles}) {
+        QVERIFY(tool->isVisible() && tool->menu() && !tool->icon().pixmap(16, 16).isNull());
+        QCOMPARE(tool->font().pixelSize(), 14);
+        QVERIFY(tool->width() >= tool->sizeHint().width());
+        QCOMPARE(tool->parentWidget(), conditional->parentWidget());
+        QCOMPARE(tool->geometry().left(), conditional->geometry().left());
+        QCOMPARE(tool->width(), conditional->width());
+    }
+    QVERIFY(conditional->geometry().bottom() < table->geometry().top());
+    QVERIFY(table->geometry().bottom() < cellStyles->geometry().top());
+    QVERIFY(conditional->parentWidget()->width() < 160);
+    QComboBox *fontSize = nullptr;
+    for (auto *combo : window.findChildren<QComboBox *>()) {
+        if (combo->accessibleName() == u"字号")
+            fontSize = combo;
+    }
+    QVERIFY(fontSize && fontSize->findData(10.5) >= 0);
+    editor->goTo(u"A1"_s);
+    fontSize->lineEdit()->setFocus();
+    fontSize->lineEdit()->selectAll();
+    QTest::keyClicks(fontSize->lineEdit(), "10.5");
+    QTest::keyClick(fontSize->lineEdit(), Qt::Key_Return);
+    QCOMPARE(editor->currentStyle().pointSize, 10.5);
+    auto *painter = button(u"格式刷"_s);
+    QVERIFY(painter);
+    painter->click();
+    QVERIFY(editor->formatPainterActive());
+    const auto destination = view->model()->index(0, 3);
+    QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, view->visualRect(destination).center());
+    QVERIFY(!editor->formatPainterActive());
+    QCOMPARE(editor->currentStyle().pointSize, 10.5);
+
+    editor->goTo(u"A1"_s);
+    editor->copy();
+    editor->goTo(u"B1"_s);
+    auto *values = menuAction(u"粘贴"_s, u"粘贴值"_s);
+    QVERIFY(values);
+    values->trigger();
+    const auto pasted = editor->workbook().sheets.at(0).cell({0, 1});
+    QCOMPARE(pasted.value, Value::numeric(42));
+    QVERIFY(pasted.formula.isEmpty());
+
+    editor->goTo(u"A1"_s);
+    auto *clear = menuAction(u"清除"_s, u"清除批注和注释"_s);
+    QVERIFY(clear);
+    clear->trigger();
+    QVERIFY(editor->workbook().sheets.at(0).cell({0, 0}).note.isEmpty());
+    QVERIFY(editor->workbook().sheets.at(0).cell({0, 0}).comments.isEmpty());
+    editor->history()->undo();
+    QCOMPARE(editor->workbook().sheets.at(0).cell({0, 0}).note, u"核对数据"_s);
+    QCOMPARE(editor->workbook().sheets.at(0).cell({0, 0}).comments.size(), 1);
+
+    editor->goTo(u"A2:C2"_s);
+    auto *fill = menuAction(u"填充"_s, u"向右填充"_s);
+    QVERIFY(fill);
+    fill->trigger();
+    QCOMPARE(editor->workbook().sheets.at(0).cell({1, 2}).value, Value::numeric(9));
+    auto *sum = menuAction(u"自动求和"_s, u"求和"_s);
+    QVERIFY(sum);
+    sum->trigger();
+    QCOMPARE(result(editor->workbook(), editor->results(), 0, u"D2"), Value::numeric(27));
+    editor->goTo(u"A2:C2"_s);
+    auto *scale = menuAction(u"条件格式"_s, u"红黄绿色阶"_s);
+    QVERIFY(scale);
+    scale->trigger();
+    QCOMPARE(editor->workbook().sheets.at(0).conditionalFormats.size(), 1);
+    editor->clear(SpreadsheetEditor::ClearMode::Formats);
+    QVERIFY(editor->workbook().sheets.at(0).conditionalFormats.isEmpty());
+    editor->history()->undo();
+    QCOMPARE(editor->workbook().sheets.at(0).conditionalFormats.size(), 1);
+
+    editor->goTo(u"B2"_s);
+    auto *freeze = menuAction(u"格式"_s, u"冻结或取消冻结窗格"_s);
+    QVERIFY(freeze);
+    freeze->trigger();
+    QCOMPARE(editor->workbook().sheets.at(0).freeze, (Address{1, 1}));
+    const auto panes = view->findChildren<SheetView *>(QString{}, Qt::FindDirectChildrenOnly);
+    QCOMPARE(panes.size(), 3);
+    view->verticalScrollBar()->setValue(120);
+    view->horizontalScrollBar()->setValue(180);
+    QApplication::processEvents();
+    QVERIFY(std::any_of(panes.cbegin(), panes.cend(), [](const SheetView *pane) {
+        return pane->isVisible() && pane->rowViewportPosition(0) == 0 && pane->columnViewportPosition(0) == 0;
+    }));
+    freeze->trigger();
+    QVERIFY(std::none_of(panes.cbegin(), panes.cend(), [](const SheetView *pane) { return pane->isVisible(); }));
+
+    window.resize(850, 640);
+    QApplication::processEvents();
+    QToolButton *nextPage = nullptr;
+    for (auto *tool : window.findChildren<QToolButton *>(u"ribbonScrollRight"_s)) {
+        if (tool->isVisible())
+            nextPage = tool;
+    }
+    QVERIFY(nextPage);
+    nextPage->click();
+    const auto back = window.findChildren<QToolButton *>(u"ribbonScrollLeft"_s);
+    QVERIFY(std::any_of(back.cbegin(), back.cend(), [](const QToolButton *tool) { return tool->isVisible(); }));
+}
+
+void SpreadsheetTests::insertRibbonCommands()
+{
+    MainWindow window;
+    window.resize(960, 680);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *editor = window.findChild<SpreadsheetEditor *>();
+    auto *view = window.findChild<SheetView *>();
+    auto *tabs = window.findChild<QTabBar *>(u"ribbonTabs"_s);
+    auto *pages = window.findChild<QStackedWidget *>(u"ribbonPages"_s);
+    QVERIFY(editor && view && tabs && pages);
+    QCOMPARE(tabs->tabText(1), u"插入"_s);
+    tabs->setCurrentIndex(1);
+    auto *page = pages->currentWidget();
+    const auto button = [page](QStringView name) {
+        for (auto *item : page->findChildren<QToolButton *>()) {
+            if (item->text() == name)
+                return item;
+        }
+        return static_cast<QToolButton *>(nullptr);
+    };
+    auto *table = button(u"表格");
+    auto *picture = button(u"图片");
+    auto *note = button(u"备注");
+    auto *formula = button(u"公式");
+    auto *addSheet = button(u"新增工作表");
+    auto *axes = button(u"行和列");
+    for (auto *command : {table, picture, note, formula, addSheet, axes}) {
+        QVERIFY(command && command->isVisible() && !command->icon().pixmap(24, 24).isNull());
+        QVERIFY(command->width() >= command->sizeHint().width());
+    }
+    const auto sheetIcon = addSheet->icon().pixmap(64, 64).toImage().convertToFormat(QImage::Format_ARGB32);
+    const auto *pixels = reinterpret_cast<const QRgb *>(sheetIcon.constBits());
+    const auto *end = pixels + sheetIcon.sizeInBytes() / sizeof(QRgb);
+    QVERIFY(std::find(pixels, end, qRgb(52, 83, 71)) != end);
+    const auto menuAction = [](QToolButton *control, QStringView label) {
+        for (auto *action : control->menu()->actions()) {
+            if (action->text() == label)
+                return action;
+        }
+        return static_cast<QAction *>(nullptr);
+    };
+
+    auto book = Workbook::blank();
+    enter(book, 0, u"A1", u"项目"_s);
+    enter(book, 0, u"B1", u"金额"_s);
+    enter(book, 0, u"B2", u"12"_s);
+    editor->setWorkbook(book);
+    QString suggestedRange;
+    QTimer::singleShot(0, &window, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        auto *range = dialog->findChild<QLineEdit *>(u"insertTableRange"_s);
+        suggestedRange = range->text();
+        range->setText(u"$A$1:$B$3"_s);
+        auto *buttons = dialog->findChild<QDialogButtonBox *>();
+        buttons->button(QDialogButtonBox::Ok)->click();
+        if (dialog->isVisible())
+            dialog->reject();
+    });
+    QTest::mouseClick(table, Qt::LeftButton);
+    QCOMPARE(suggestedRange, u"A1:B2"_s);
+    QCOMPARE(editor->workbook().sheets.first().tables.size(), 1);
+    QCOMPARE(editor->workbook().sheets.first().tables.first().range.name(), u"A1:B3"_s);
+    QVERIFY(editor->workbook().sheets.first().tables.first().header);
+    QCOMPARE(editor->workbook().sheets.first().filter.range.name(), u"A1:B3"_s);
+    editor->history()->undo();
+    QVERIFY(editor->workbook().sheets.first().tables.isEmpty());
+    editor->history()->redo();
+
+    editor->goTo(u"B2"_s);
+    QTimer::singleShot(0, &window, [&] {
+        auto *dialog = qobject_cast<QInputDialog *>(QApplication::activeModalWidget());
+        dialog->setTextValue(u"价格已核对"_s);
+        dialog->accept();
+    });
+    QTest::mouseClick(note, Qt::LeftButton);
+    QCOMPARE(editor->workbook().sheets.first().cell({1, 1}).note, u"价格已核对"_s);
+    QTest::mouseClick(formula, Qt::LeftButton);
+    QCOMPARE(tabs->tabText(tabs->currentIndex()), u"公式"_s);
+    tabs->setCurrentIndex(1);
+
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto imagePath = directory.filePath(u"标记.png"_s);
+    const QColor blue(u"#1373ce"_s);
+    QImage image(160, 85, QImage::Format_ARGB32);
+    image.fill(blue);
+    QVERIFY(image.save(imagePath));
+    const auto nativeDialogsDisabled = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    const auto restoreDialogs = qScopeGuard([&] {
+        QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, nativeDialogsDisabled);
+    });
+    editor->goTo(u"D4"_s);
+    QTimer::singleShot(0, &window, [&] {
+        auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+        dialog->setDirectory(directory.path());
+        dialog->selectFile(imagePath);
+        QMetaObject::invokeMethod(dialog, "accept");
+        if (dialog->isVisible())
+            dialog->reject();
+    });
+    QTest::mouseClick(picture, Qt::LeftButton, Qt::NoModifier, QPoint(12, picture->height() / 2));
+    QCOMPARE(editor->workbook().sheets.first().pictures.size(), 1);
+    QCOMPARE(editor->workbook().sheets.first().pictures.first().anchor.name(), u"D4"_s);
+    const auto painted = view->viewport()->grab();
+    const QPoint inside(view->columnViewportPosition(3) + 15, view->rowViewportPosition(3) + 15);
+    QCOMPARE(painted.toImage().pixelColor(inside * painted.devicePixelRatio()), blue);
+
+    const auto path = directory.filePath(u"插入.xlsx"_s);
+    QString error;
+    QVERIFY2(writeXlsx(path, editor->workbook(), editor->results(), error), qPrintable(error));
+    Workbook reopened;
+    QVERIFY2(readXlsx(path, reopened, error), qPrintable(error));
+    QVERIFY2(reopened.compatibility.isEmpty(), qPrintable(reopened.compatibility.values().join(u", ")));
+    QCOMPARE(reopened.sheets.first().tables, editor->workbook().sheets.first().tables);
+    QCOMPARE(reopened.sheets.first().cell({1, 1}).note, u"价格已核对"_s);
+    QCOMPARE(reopened.sheets.first().pictures.size(), 1);
+    const auto &saved = reopened.sheets.first().pictures.first();
+    QCOMPARE(saved.anchor.name(), u"D4"_s);
+    QCOMPARE(saved.name, u"标记.png"_s);
+    QCOMPARE(saved.size, QSize(160, 85));
+    QCOMPARE(saved.image.pixelColor(10, 10), blue);
+
+    auto *insertRow = menuAction(axes, u"插入行");
+    auto *deletePicture = menuAction(picture, u"按锚点单元格删除图片");
+    QVERIFY(insertRow && deletePicture);
+    insertRow->trigger();
+    QCOMPARE(editor->workbook().sheets.first().pictures.first().anchor.name(), u"D5"_s);
+    editor->goTo(u"D5"_s);
+    deletePicture->trigger();
+    QVERIFY(editor->workbook().sheets.first().pictures.isEmpty());
+    editor->history()->undo();
+    QCOMPARE(editor->workbook().sheets.first().pictures.size(), 1);
+
+    reopened.protectedDocument = true;
+    editor->setWorkbook(reopened);
+    QVERIFY(!table->isEnabled() && !picture->isEnabled() && !note->isEnabled() && !axes->isEnabled());
+    QVERIFY(formula->isEnabled());
+}
+
+void SpreadsheetTests::dataRibbonCommands()
+{
+    MainWindow window;
+    window.resize(1280, 720);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *editor = window.findChild<SpreadsheetEditor *>();
+    auto *view = window.findChild<SheetView *>();
+    auto *tabs = window.findChild<QTabBar *>(u"ribbonTabs"_s);
+    auto *pages = window.findChild<QStackedWidget *>(u"ribbonPages"_s);
+    QVERIFY(editor && view && tabs && pages);
+    QCOMPARE(tabs->tabText(3), u"数据"_s);
+    tabs->setCurrentIndex(3);
+    const auto button = [&](QStringView text) {
+        for (auto *item : pages->currentWidget()->findChildren<QToolButton *>()) {
+            if (item->text() == text)
+                return item;
+        }
+        return static_cast<QToolButton *>(nullptr);
+    };
+    auto *sort = button(u"自定义排序");
+    auto *duplicates = button(u"删除重复项");
+    auto *chart = button(u"图表");
+    auto *edit = button(u"编辑图表");
+    QVERIFY(sort && duplicates && chart && edit);
+    QVERIFY(!edit->isEnabled());
+
+    auto book = Workbook::blank();
+    enter(book, 0, u"A1", u"地区"_s);
+    enter(book, 0, u"B1", u"销量"_s);
+    enter(book, 0, u"A2", u"B"_s);
+    enter(book, 0, u"B2", u"12"_s);
+    enter(book, 0, u"A3", u"A"_s);
+    enter(book, 0, u"B3", u"=2+1"_s);
+    enter(book, 0, u"A4", u"A"_s);
+    enter(book, 0, u"B4", u"1"_s);
+    editor->setWorkbook(book);
+    editor->goTo(u"A1:B4"_s);
+    const auto modal = [&](auto fill) {
+        QTimer::singleShot(0, &window, [fill] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            Q_ASSERT(dialog);
+            fill(dialog);
+            auto *ok = dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
+            if (ok->isEnabled())
+                ok->click();
+            else
+                dialog->reject();
+        });
+    };
+    modal([](QDialog *dialog) {
+        auto *second = dialog->findChild<QComboBox *>(u"sortSecondaryColumn"_s);
+        second->setCurrentIndex(second->findData(1));
+    });
+    sort->click();
+    QCOMPARE(result(editor->workbook(), editor->results(), 0, u"B2"), Value::numeric(1));
+    QCOMPARE(editor->workbook().sheets.first().cell({0, 0}).value.display(), u"地区"_s);
+    editor->goTo(u"A1:B4"_s);
+    modal([](QDialog *dialog) {
+        dialog->findChild<QListWidget *>(u"duplicateColumns"_s)->item(1)->setCheckState(Qt::Unchecked);
+    });
+    duplicates->click();
+    QCOMPARE(result(editor->workbook(), editor->results(), 0, u"B3"), Value::numeric(12));
+    QCOMPARE(result(editor->workbook(), editor->results(), 0, u"B4"), Value{});
+    editor->history()->undo();
+    QCOMPARE(result(editor->workbook(), editor->results(), 0, u"B3"), Value::numeric(3));
+
+    editor->goTo(u"A1:B4"_s);
+    modal([](QDialog *dialog) {
+        dialog->findChild<QLineEdit *>(u"chartTitle"_s)->setText(u"地区销量"_s);
+        dialog->findChild<QLineEdit *>(u"chartAnchor"_s)->setText(u"D2"_s);
+    });
+    QTest::mouseClick(chart, Qt::LeftButton, Qt::NoModifier, QPoint(12, chart->height() / 2));
+    QCOMPARE(editor->workbook().sheets.first().charts.size(), 1);
+    QCOMPARE(editor->workbook().sheets.first().charts.first().title, u"地区销量"_s);
+    auto *model = static_cast<SheetModel *>(view->model());
+    QCOMPARE(model->chartData(0).first().values.at(1), Value::numeric(3));
+    const auto position = view->cellRectInViewport({1, 3}).topLeft();
+    const auto image = view->viewport()->grab(QRect(position + QPoint(0, 55), QSize(420, 185))).toImage().convertToFormat(QImage::Format_ARGB32);
+    const auto *pixels = reinterpret_cast<const QRgb *>(image.constBits());
+    const auto *end = pixels + image.sizeInBytes() / sizeof(QRgb);
+    QVERIFY(std::find(pixels, end, chartColor(0).rgb()) != end);
+
+    editor->goTo(u"B3"_s);
+    auto *input = window.findChild<QLineEdit *>(u"formulaInput"_s);
+    QVERIFY(input);
+    input->setFocus();
+    input->selectAll();
+    QTest::keyClicks(input, "=6*4");
+    QTest::keyClick(input, Qt::Key_Return);
+    QCOMPARE(model->chartData(0).first().values.at(1), Value::numeric(24));
+    QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, position + QPoint(35, 30));
+    QVERIFY(edit->isEnabled());
+    modal([](QDialog *dialog) {
+        auto *kind = dialog->findChild<QComboBox *>(u"chartType"_s);
+        kind->setCurrentIndex(kind->findData(int(ChartKind::Line)));
+    });
+    edit->click();
+    QCOMPARE(editor->workbook().sheets.first().charts.first().kind, ChartKind::Line);
+    QTest::keyClick(view, Qt::Key_Delete);
+    QVERIFY(editor->workbook().sheets.first().charts.isEmpty());
+    editor->history()->undo();
+    QCOMPARE(editor->workbook().sheets.first().charts.size(), 1);
+}
+
+void SpreadsheetTests::chartFileRoundTrip()
+{
+    auto book = Workbook::blank();
+    QVERIFY(book.renameSheet(0, u"月度汇总"_s));
+    enter(book, 0, u"A1", u"月份"_s);
+    enter(book, 0, u"B1", u"收入"_s);
+    enter(book, 0, u"A2", u"1"_s);
+    enter(book, 0, u"A3", u"2"_s);
+    enter(book, 0, u"B2", u"8"_s);
+    enter(book, 0, u"B3", u"=B2*2"_s);
+    auto &sheet = book.sheets[0];
+    QImage picture(16, 10, QImage::Format_RGB32);
+    picture.fill(Qt::blue);
+    sheet.pictures.append({{0, 4}, {}, picture.size(), u"示意图"_s, picture});
+    for (int index = 0; index < int(ChartKinds.size()); ++index) {
+        SheetChart chart;
+        chart.kind = ChartKinds[index];
+        chart.source = Range::parse(u"A1:B3");
+        chart.anchor = {index * 11 + 1, 2};
+        chart.offset = {3, 4};
+        chart.title = chartKindName(chart.kind).toString();
+        sheet.charts.append(chart);
+    }
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto path = dir.filePath(u"原生图表.xlsx"_s);
+    QString error;
+    QVERIFY2(writeXlsx(path, book, calculate(book), error), qPrintable(error));
+    ZipPackage parts;
+    QVERIFY2(readZip(path, parts, error), qPrintable(error));
+    QVERIFY(parts.value(u"xl/charts/chart1.xml"_s).contains("!$B$2:$B$3</c:f>"));
+    QVERIFY(parts.value(u"xl/drawings/_rels/drawing1.xml.rels"_s).contains("../media/image1.png"));
+    QVERIFY(parts.value(u"xl/drawings/_rels/drawing1.xml.rels"_s).contains("../charts/chart8.xml"));
+    Workbook reopened;
+    QVERIFY2(readXlsx(path, reopened, error), qPrintable(error));
+    QVERIFY2(reopened.compatibility.isEmpty(), qPrintable(QStringList(reopened.compatibility.values()).join(u'、')));
+    QCOMPARE(reopened.sheets.first().pictures.size(), 1);
+    const auto &charts = reopened.sheets.first().charts;
+    QCOMPARE(charts.size(), sheet.charts.size());
+    const auto values = calculate(reopened);
+    for (int index = 0; index < charts.size(); ++index) {
+        QCOMPARE(charts.at(index).kind, ChartKinds[index]);
+        QCOMPARE(charts.at(index).title, sheet.charts.at(index).title);
+        QCOMPARE(charts.at(index).anchor, sheet.charts.at(index).anchor);
+        QCOMPARE(charts.at(index).offset, sheet.charts.at(index).offset);
+        QCOMPARE(charts.at(index).size, sheet.charts.at(index).size);
+        const auto data = resolveChartData(reopened, values, 0, charts.at(index));
+        QCOMPARE(data.size(), 1);
+        QCOMPARE(data.first().values.at(1), Value::numeric(16));
+    }
+    QVERIFY(reopened.renameSheet(0, u"更新后"_s));
+    QCOMPARE(reopened.shiftSheet(0, Sheet::Axis::Row, 0, 1), Sheet::ShiftResult::Changed);
+    const auto &moved = reopened.sheets.first().charts.first();
+    QCOMPARE(moved.bindings.first().values.sheet, u"更新后"_s);
+    QCOMPARE(moved.bindings.first().values.range.name(), u"B3:B4"_s);
+    QCOMPARE(moved.anchor.row, 2);
+    enter(reopened, 0, u"B3", u"10"_s);
+    QCOMPARE(resolveChartData(reopened, calculate(reopened), 0, moved).first().values.at(1), Value::numeric(20));
+}
+
+void SpreadsheetTests::viewRibbonCommands()
+{
+    MainWindow window;
+    window.resize(1040, 720);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *editor = window.findChild<SpreadsheetEditor *>();
+    auto *view = window.findChild<SheetView *>();
+    auto *tabs = window.findChild<QTabBar *>(u"ribbonTabs"_s);
+    auto *sheets = window.findChild<QTabBar *>(u"sheetTabs"_s);
+    auto *pages = window.findChild<QStackedWidget *>(u"ribbonPages"_s);
+    auto *strip = window.findChild<QWidget *>(u"formulaStrip"_s);
+    auto *statusZoom = window.findChild<QToolButton *>(u"sheetZoomButton"_s);
+    auto *input = window.findChild<QLineEdit *>(u"formulaInput"_s);
+    QVERIFY(editor && view && tabs && sheets && pages && strip && statusZoom && input);
+    QCOMPARE(tabs->tabText(4), u"视图"_s);
+    tabs->setCurrentIndex(4);
+    const auto control = [page = pages->currentWidget()](QStringView text, auto *type) {
+        for (auto *widget : page->findChildren<decltype(type)>()) {
+            if (widget->text() == text)
+                return widget;
+        }
+        return type;
+    };
+    auto *gridLines = control(u"网格线", static_cast<QCheckBox *>(nullptr));
+    auto *headings = control(u"行列标题", static_cast<QCheckBox *>(nullptr));
+    auto *formulaBar = control(u"编辑栏", static_cast<QCheckBox *>(nullptr));
+    auto *formulas = control(u"显示公式", static_cast<QCheckBox *>(nullptr));
+    auto *freeze = control(u"冻结窗格", static_cast<QToolButton *>(nullptr));
+    auto *reset = control(u"100%", static_cast<QToolButton *>(nullptr));
+    auto *fit = control(u"缩放到选区", static_cast<QToolButton *>(nullptr));
+    QVERIFY(gridLines && headings && formulaBar && formulas && freeze && reset && fit);
+    QVERIFY(gridLines->isChecked() && headings->isChecked() && formulaBar->isChecked());
+
+    auto book = Workbook::blank();
+    QVERIFY(book.addSheet(u"第二张表"_s) == 1);
+    book.active = 0;
+    book.sheets[0].columnWidths.insert(4, 235);
+    book.sheets[0].rowHeights.insert(10, 43);
+    book.sheets[0].hiddenRows.insert(11);
+    book.sheets[0].hiddenColumns.insert(5);
+    editor->setWorkbook(book);
+    editor->goTo(u"B2"_s);
+    input->setFocus();
+    QTest::keyClicks(input, "=6*7");
+    formulaBar->click();
+    QVERIFY(strip->isHidden());
+    QCOMPARE(result(editor->workbook(), editor->results(), 0, u"B2"), Value::numeric(42));
+    formulas->click();
+    QCOMPARE(view->model()->index(1, 1).data().toString(), u"=6*7"_s);
+    gridLines->click();
+    QVERIFY(!editor->workbook().sheets.first().gridLines);
+
+    const auto freezeAction = [&](QStringView label) {
+        for (auto *action : freeze->menu()->actions()) {
+            if (action->text() == label)
+                return action;
+        }
+        return static_cast<QAction *>(nullptr);
+    };
+    auto *firstRow = freezeAction(u"冻结首行");
+    auto *firstColumn = freezeAction(u"冻结首列");
+    QVERIFY(firstRow && firstColumn);
+    firstRow->trigger();
+    QCOMPARE(editor->workbook().sheets.first().freeze, (Address{1, 0}));
+    firstColumn->trigger();
+    QCOMPARE(editor->workbook().sheets.first().freeze, (Address{0, 1}));
+    auto *unfreeze = freezeAction(u"取消冻结窗格");
+    QVERIFY(unfreeze);
+    unfreeze->trigger();
+    QCOMPARE(editor->workbook().sheets.first().freeze, (Address{0, 0}));
+    editor->goTo(u"C3"_s);
+    auto *freezeAtSelection = freezeAction(u"冻结窗格");
+    QVERIFY(freezeAtSelection);
+    freezeAtSelection->trigger();
+    QCOMPARE(editor->workbook().sheets.first().freeze, (Address{2, 2}));
+    headings->click();
+    QVERIFY(view->horizontalHeader()->isHidden() && view->verticalHeader()->isHidden());
+    const auto panes = view->findChildren<SheetView *>(QString{}, Qt::FindDirectChildrenOnly);
+    QCOMPARE(panes.size(), 3);
+    for (auto *pane : panes)
+        QVERIFY(pane->horizontalHeader()->isHidden() && pane->verticalHeader()->isHidden());
+    view->verticalScrollBar()->setValue(150);
+    view->horizontalScrollBar()->setValue(200);
+    auto *corner = panes.last();
+    const auto frozen = corner->visualRect(view->model()->index(1, 1));
+    QVERIFY(corner->viewport()->rect().contains(frozen.center()));
+    QTest::mouseClick(corner->viewport(), Qt::LeftButton, Qt::NoModifier, frozen.center());
+    QCOMPARE(view->currentAddress(), (Address{1, 1}));
+
+    editor->goTo(u"D10:I20"_s);
+    fit->click();
+    QCOMPARE(view->selectedRange(), Range::parse(u"D10:I20"));
+    QVERIFY(view->viewport()->rect().contains(view->cellRectInViewport(Address::parse(u"D10"))));
+    QVERIFY(view->viewport()->rect().contains(view->cellRectInViewport(Address::parse(u"I20"))));
+    reset->click();
+    QCOMPARE(statusZoom->text(), u"100%"_s);
+    const auto zoom = [&](QToolButton *button, int percent) {
+        QTimer::singleShot(0, &window, [percent] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            Q_ASSERT(dialog);
+            for (auto *radio : dialog->findChildren<QRadioButton *>()) {
+                if (radio->text() == u"自定义")
+                    radio->setChecked(true);
+            }
+            dialog->findChild<QSpinBox *>(u"viewZoomPercent"_s)->setValue(percent);
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+        });
+        button->click();
+    };
+    zoom(statusZoom, 325);
+    QCOMPARE(editor->workbook().sheets.first().zoom, 325);
+    QCOMPARE(statusZoom->text(), u"325%"_s);
+    sheets->setCurrentIndex(1);
+    QVERIFY(headings->isChecked() && gridLines->isChecked() && !formulas->isChecked());
+    QVERIFY(!view->horizontalHeader()->isHidden() && strip->isHidden());
+    QCOMPARE(statusZoom->text(), u"100%"_s);
+    sheets->setCurrentIndex(0);
+    QVERIFY(!headings->isChecked() && !gridLines->isChecked() && formulas->isChecked());
+    QCOMPARE(statusZoom->text(), u"325%"_s);
+    formulaBar->click();
+    QVERIFY(!strip->isHidden());
+
+    QTemporaryDir dir;
+    const auto path = dir.filePath(u"视图设置.xlsx"_s);
+    QString error;
+    QVERIFY2(writeXlsx(path, editor->workbook(), editor->results(), error), qPrintable(error));
+    Workbook reopened;
+    QVERIFY2(readXlsx(path, reopened, error), qPrintable(error));
+    QVERIFY2(reopened.compatibility.isEmpty(), qPrintable(reopened.compatibility.values().join(u'、')));
+    editor->setWorkbook(reopened);
+    QCOMPARE(editor->workbook().sheets.first().freeze, (Address{2, 2}));
+    QCOMPARE(statusZoom->text(), u"325%"_s);
+    QVERIFY(!headings->isChecked() && !gridLines->isChecked() && formulas->isChecked());
+    QCOMPARE(view->model()->index(1, 1).data().toString(), u"=6*7"_s);
+}
+
+void SpreadsheetTests::formulaRibbonCommands()
+{
+    MainWindow window;
+    window.resize(1550, 700);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *editor = window.findChild<SpreadsheetEditor *>();
+    auto *view = window.findChild<SheetView *>();
+    auto *tabs = window.findChild<QTabBar *>(u"ribbonTabs"_s);
+    auto *pages = window.findChild<QStackedWidget *>(u"ribbonPages"_s);
+    auto *input = window.findChild<QLineEdit *>(u"formulaInput"_s);
+    QVERIFY(editor && view && tabs && pages && input);
+    QCOMPARE(tabs->tabText(2), u"公式"_s);
+    tabs->setCurrentIndex(2);
+    auto *page = pages->currentWidget();
+    const auto button = [page](QStringView name) {
+        for (auto *item : page->findChildren<QToolButton *>()) {
+            if (item->text() == name)
+                return item;
+        }
+        return static_cast<QToolButton *>(nullptr);
+    };
+    auto *insert = button(u"插入函数");
+    auto *recent = button(u"最近使用");
+    auto *sum = button(u"自动求和");
+    auto *finance = button(u"财务");
+    auto *trace = button(u"追踪引用单元格");
+    auto *dependents = button(u"追踪从属单元格");
+    auto *remove = button(u"删除箭头");
+    auto *show = button(u"显示公式");
+    auto *check = button(u"错误检查");
+    auto *sheetCalc = button(u"计算工作表");
+    auto *bookCalc = button(u"立即计算");
+    for (auto *command : {insert, recent, sum, finance, trace, dependents, remove, show, check, sheetCalc, bookCalc})
+        QVERIFY(command && !command->icon().pixmap(24, 24).isNull());
+    QVERIFY(sum->menu() && recent->menu() && finance->menu());
+    QCOMPARE(finance->menu()->actions().first()->data().toString(), u"PMT"_s);
+
+    auto book = Workbook::blank();
+    book.sheets.append(Sheet(u"季度一"_s));
+    enter(book, 0, u"A1", u"7"_s);
+    enter(book, 0, u"A2", u"3"_s);
+    enter(book, 0, u"B2", u"=SUM(A1:A2)"_s);
+    enter(book, 0, u"C2", u"=B2+1"_s);
+    enter(book, 0, u"D2", u"=1/0"_s);
+    enter(book, 0, u"G4", u"='季度一'!A2"_s);
+    enter(book, 1, u"A2", u"20"_s);
+    editor->setWorkbook(book);
+    editor->goTo(u"C5"_s);
+    QString choice;
+    QTimer::singleShot(0, &window, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        auto *search = dialog->findChild<QLineEdit *>(u"functionSearch"_s);
+        auto *list = dialog->findChild<QListWidget *>(u"functionChoices"_s);
+        search->setText(u"绝对值"_s);
+        if (list->count() == 1 && list->currentItem())
+            choice = list->currentItem()->data(Qt::UserRole).toString();
+        dialog->accept();
+    });
+    QTest::mouseClick(insert, Qt::LeftButton);
+    QCOMPARE(choice, u"ABS"_s);
+    QCOMPARE(input->text(), u"=ABS()"_s);
+    QCOMPARE(input->cursorPosition(), 5);
+    QTest::keyClicks(input, "-9");
+    QTest::keyClick(input, Qt::Key_Return);
+    QCOMPARE(result(editor->workbook(), editor->results(), 0, u"C5"), Value::numeric(9));
+    recent->menu()->popup(recent->mapToGlobal(QPoint(0, recent->height())));
+    QCOMPARE(recent->menu()->actions().first()->data().toString(), u"ABS"_s);
+    recent->menu()->hide();
+
+    editor->goTo(u"A3"_s);
+    sum->menu()->actions().at(1)->trigger();
+    QCOMPARE(result(editor->workbook(), editor->results(), 0, u"A3"), Value::numeric(5));
+    QCOMPARE(editor->recentFunctions().first(), u"AVERAGE"_s);
+    show->click();
+    QCOMPARE(view->model()->index(1, 1).data(Qt::DisplayRole).toString(), u"=SUM(A1:A2)"_s);
+    show->click();
+    QCOMPARE(view->model()->index(1, 1).data(Qt::DisplayRole).toString(), u"10"_s);
+
+    const auto hasArrow = [view] {
+        const auto frame = view->viewport()->grab();
+        const auto image = frame.toImage();
+        const auto scale = frame.devicePixelRatio();
+        const QPoint bottomRight(view->columnViewportPosition(4), view->rowViewportPosition(3));
+        const auto bounds = QRect(QPoint(0, 0), bottomRight * scale).intersected(image.rect());
+        for (int y = bounds.top(); y <= bounds.bottom(); ++y) {
+            for (int x = bounds.left(); x <= bounds.right(); ++x) {
+                if (image.pixelColor(x, y) == QColor(u"#2367aa"_s))
+                    return true;
+            }
+        }
+        return false;
+    };
+    editor->goTo(u"B2"_s);
+    trace->click();
+    QVERIFY(hasArrow());
+    remove->click();
+    QVERIFY(!hasArrow());
+    dependents->click();
+    QVERIFY(hasArrow());
+    remove->click();
+
+    const auto visitLocation = [&](QToolButton *command) {
+        QString entry;
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            auto *list = dialog->findChild<QListWidget *>(u"formulaLocations"_s);
+            if (list->count() == 1 && list->currentItem())
+                entry = list->currentItem()->text();
+            dialog->accept();
+        });
+        command->click();
+        return entry;
+    };
+    QVERIFY(visitLocation(check).startsWith(u"D2　#DIV/0!"));
+    QCOMPARE(view->currentAddress().name(), u"D2"_s);
+    editor->goTo(u"G4"_s);
+    QCOMPARE(visitLocation(trace), u"季度一!A2"_s);
+    QCOMPARE(editor->workbook().active, 1);
+    QCOMPARE(view->currentAddress().name(), u"A2"_s);
+
+    QSignalSpy status(editor, &SpreadsheetEditor::notice);
+    sheetCalc->click();
+    bookCalc->click();
+    QCOMPARE(status.count(), 2);
+    QVERIFY(status.at(0).first().toString().contains(u"季度一"));
+    QCOMPARE(status.at(1).first().toString(), u"工作簿已重算。"_s);
+
+    book.protectedDocument = true;
+    editor->setWorkbook(book);
+    QVERIFY(!insert->isEnabled() && !sum->isEnabled() && !finance->isEnabled() && !recent->isEnabled());
+    QVERIFY(show->isEnabled() && trace->isEnabled() && check->isEnabled() && bookCalc->isEnabled());
+}
+
+void SpreadsheetTests::homeRibbonMenus()
+{
+    MainWindow window;
+    window.resize(1450, 730);
+    auto *editor = window.findChild<SpreadsheetEditor *>();
+    auto *view = window.findChild<SheetView *>();
+    auto *number = window.findChild<QComboBox *>(u"numberFormatMenu"_s);
+    QVERIFY(editor && view && number);
+    auto book = Workbook::blank();
+    enter(book, 0, u"A1", u"0.25"_s);
+    enter(book, 0, u"B1", u"0.12"_s);
+    auto imported = book.sheets.first().cell({0, 1});
+    imported.style = book.registerStyle({.numberFormat = u"0%"_s});
+    book.sheets[0].setCell({0, 1}, imported);
+    editor->setWorkbook(book);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    const auto button = [&](QStringView name) -> QToolButton * {
+        for (auto *item : window.findChildren<QToolButton *>()) {
+            if (item->accessibleName() == name)
+                return item;
+        }
+        return nullptr;
+    };
+    const auto action = [](QMenu *menu, QStringView name) -> QAction * {
+        for (auto *item : menu->actions()) {
+            if (item->text() == name)
+                return item;
+        }
+        return nullptr;
+    };
+    const auto open = [](QToolButton *tool) {
+        auto *menu = tool->menu();
+        menu->popup(tool->mapToGlobal(QPoint(0, tool->height())));
+        QApplication::processEvents();
+        return menu;
+    };
+    const auto tile = [](QMenu *menu, QColor color) -> QToolButton * {
+        for (auto *item : menu->findChildren<QToolButton *>()) {
+            if (item->property("swatchColor").value<QColor>() == color)
+                return item;
+        }
+        return nullptr;
+    };
+
+    editor->goTo(u"A1"_s);
+    QCOMPARE(number->currentText(), u"常规"_s);
+    const auto percent = number->findData(u"0.00%"_s);
+    QVERIFY(percent >= 0);
+    number->showPopup();
+    QTRY_VERIFY(number->view()->isVisible());
+    QCOMPARE(number->view()->font().pixelSize(), 15);
+    QCOMPARE(number->itemData(percent, ChoiceMenus::SampleRole).toString(), u"25.00%"_s);
+    const auto target = number->model()->index(percent, 0);
+    number->view()->scrollTo(target);
+    QTest::mouseClick(number->view()->viewport(), Qt::LeftButton, Qt::NoModifier,
+                      number->view()->visualRect(target).center());
+    QCOMPARE(editor->currentStyle().numberFormat, u"0.00%"_s);
+    QCOMPARE(view->model()->index(0, 0).data().toString(), u"25.00%"_s);
+    editor->goTo(u"B1"_s);
+    QCOMPARE(number->currentIndex(), percent);
+    QCOMPARE(editor->currentStyle().numberFormat, u"0%"_s);
+
+    auto *format = button(u"格式");
+    QVERIFY(format && format->menu());
+    QVERIFY(action(format->menu(), u"单元格大小") && !action(format->menu(), u"单元格大小")->isEnabled());
+    auto *custom = action(format->menu(), u"设置单元格格式…");
+    QVERIFY(custom);
+    bool sawFormatDialog = false;
+    QString preview;
+    QTimer::singleShot(0, &window, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog)
+            return;
+        auto *entry = dialog->findChild<QLineEdit *>();
+        auto *sample = dialog->findChild<QLabel *>(u"numberFormatSample"_s);
+        if (entry && sample) {
+            sawFormatDialog = true;
+            entry->setText(u"0.000%"_s);
+            preview = sample->text();
+        }
+        dialog->accept();
+    });
+    custom->trigger();
+    QVERIFY(sawFormatDialog);
+    QCOMPARE(preview, u"12.000%"_s);
+    QCOMPARE(editor->currentStyle().numberFormat, u"0.000%"_s);
+    QCOMPARE(number->currentIndex(), percent);
+
+    auto *fill = button(u"填充颜色");
+    auto *font = button(u"字体颜色");
+    QVERIFY(fill && fill->menu() && font && font->menu());
+    QCOMPARE(fill->popupMode(), QToolButton::MenuButtonPopup);
+    const QColor red(u"#ff0000"_s);
+    auto *palette = open(fill);
+    QVERIFY(palette->isVisible());
+    auto *reset = action(palette, u"无填充");
+    QVERIFY(reset && reset->isChecked());
+    auto *redTile = tile(palette, red);
+    QVERIFY(redTile && redTile->isVisible());
+    QTest::mouseClick(redTile, Qt::LeftButton);
+    QVERIFY(!palette->isVisible());
+    QCOMPARE(editor->currentStyle().background, red);
+    open(fill);
+    QVERIFY(redTile->isChecked() && !reset->isChecked());
+    QTest::keyClick(palette, Qt::Key_Tab);
+    QCOMPARE(QApplication::focusWidget(), redTile);
+    QTest::keyClick(redTile, Qt::Key_Right);
+    auto *neighbor = qobject_cast<QToolButton *>(QApplication::focusWidget());
+    QVERIFY(neighbor && neighbor != redTile);
+    QTest::keyClick(neighbor, Qt::Key_Escape);
+    QVERIFY(!palette->isVisible());
+    QCOMPARE(editor->currentStyle().background, red);
+
+    editor->goTo(u"C1"_s);
+    QTest::mouseClick(fill, Qt::LeftButton, Qt::NoModifier, QPoint(8, fill->height() / 2));
+    QCOMPARE(editor->currentStyle().background, red);
+    reset->trigger();
+    QVERIFY(!editor->currentStyle().background.isValid());
+
+    auto *fontPalette = open(font);
+    auto *more = action(fontPalette, u"更多颜色…");
+    QVERIFY(more);
+    const QColor customColor(u"#517293"_s);
+    bool sawColorDialog = false;
+    QTimer::singleShot(0, &window, [&] {
+        if (auto *dialog = qobject_cast<QColorDialog *>(QApplication::activeModalWidget())) {
+            sawColorDialog = true;
+            dialog->setCurrentColor(customColor);
+            dialog->accept();
+        }
+    });
+    more->trigger();
+    QVERIFY(sawColorDialog);
+    QCOMPARE(editor->currentStyle().foreground, customColor);
+    open(font);
+    auto *recent = tile(fontPalette, customColor);
+    QVERIFY(recent && recent->isVisible() && recent->isChecked());
+    fontPalette->close();
+
+    auto *rotation = button(u"文字方向");
+    QVERIFY(rotation && rotation->menu());
+    auto *vertical = action(rotation->menu(), u"竖排文字");
+    QVERIFY(vertical);
+    vertical->trigger();
+    open(rotation);
+    QVERIFY(vertical->isChecked());
+    rotation->menu()->close();
+}
+
+void SpreadsheetTests::borderRibbonMenu()
+{
+    MainWindow window;
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *editor = window.findChild<SpreadsheetEditor *>();
+    auto *view = window.findChild<SheetView *>();
+    auto *menu = window.findChild<QMenu *>(u"sheetBorderMenu"_s);
+    QVERIFY(editor && view && menu);
+    auto *button = qobject_cast<QToolButton *>(menu->parentWidget());
+    QVERIFY(button && button->popupMode() == QToolButton::MenuButtonPopup);
+
+    const auto actions = menu->actions();
+    QCOMPARE(actions.size(), 24);
+    for (int index = 0; index < actions.size(); ++index) {
+        const bool separator = index == 4 || index == 10 || index == 16 || index == 22;
+        QCOMPARE(actions.at(index)->isSeparator(), separator);
+        if (!separator)
+            QVERIFY(!actions.at(index)->icon().pixmap(QSize(24, 24)).isNull());
+    }
+    button->setFocus();
+    QTest::keyClick(button, Qt::Key_Down, Qt::AltModifier);
+    QVERIFY(menu->isVisible() && button->property("ribbonPopupOpen").toBool());
+    QCOMPARE(menu->font().pixelSize(), 15);
+    QCOMPARE(menu->activeAction(), actions.first());
+    const auto highlight = menu->grab();
+    const auto activeRow = menu->actionGeometry(menu->activeAction());
+    const auto sample = QPoint(activeRow.right() - 10, activeRow.center().y());
+    QCOMPARE(highlight.toImage().pixelColor(sample * highlight.devicePixelRatio()), QColor(u"#e7f1fb"_s));
+    QTest::keyClick(menu, Qt::Key_Down);
+    QCOMPARE(menu->activeAction(), actions.at(1));
+    QTest::keyClick(menu, Qt::Key_Escape);
+    QVERIFY(!menu->isVisible() && !button->property("ribbonPopupOpen").toBool());
+
+    bool openedByArrow = false;
+    const auto arrowCheck = connect(menu, &QMenu::aboutToShow, this, [&] {
+        openedByArrow = button->property("ribbonPopupOpen").toBool();
+        QTimer::singleShot(0, menu, &QMenu::close);
+    });
+    QTest::mouseClick(button, Qt::LeftButton, Qt::NoModifier, QPoint(button->width() - 6, button->height() / 2));
+    disconnect(arrowCheck);
+    QVERIFY(openedByArrow);
+    QTRY_VERIFY(!menu->isVisible() && !button->property("ribbonPopupOpen").toBool());
+
+    const auto find = [](QMenu *popup, QStringView label) -> QAction * {
+        for (auto *action : popup->actions()) {
+            if (action->text() == label)
+                return action;
+        }
+        return nullptr;
+    };
+    const auto open = [&](QMenu *popup) {
+        popup->popup(button->mapToGlobal(QPoint(0, button->height())));
+        QApplication::processEvents();
+    };
+
+    editor->goTo(u"B2"_s);
+    auto *combined = find(menu, u"上框线和双下框线");
+    QVERIFY(combined);
+    const auto oldIcon = button->icon().cacheKey();
+    combined->trigger();
+    QCOMPARE(editor->currentStyle().top.line, u"thin"_s);
+    QCOMPARE(editor->currentStyle().bottom.line, u"double"_s);
+    QVERIFY(editor->currentStyle().left.line.isEmpty());
+    QVERIFY(button->icon().cacheKey() != oldIcon);
+    editor->goTo(u"C3"_s);
+    button->click();
+    QCOMPARE(editor->currentStyle().bottom.line, u"double"_s);
+
+    auto *grid = find(menu, u"绘制边框网格");
+    auto *type = find(menu, u"线型");
+    auto *color = find(menu, u"线条颜色");
+    QVERIFY(grid && type && type->menu() && color && color->menu());
+    grid->trigger();
+    QCOMPARE(editor->borderTool(), SpreadsheetEditor::BorderTool::Grid);
+    open(menu);
+    QVERIFY(menu->isVisible() && grid->isChecked());
+    menu->close();
+
+    auto *dashed = find(type->menu(), u"虚线");
+    QVERIFY(dashed && dashed->isCheckable());
+    const auto formerSample = type->icon().cacheKey();
+    dashed->trigger();
+    QVERIFY(type->icon().cacheKey() != formerSample);
+    open(menu);
+    menu->setActiveAction(type);
+    QTest::keyClick(menu, Qt::Key_Right);
+    QTRY_VERIFY(type->menu()->isVisible());
+    QVERIFY(dashed->isChecked() && button->property("ribbonPopupOpen").toBool());
+    QTest::keyClick(type->menu(), Qt::Key_Left);
+    QVERIFY(menu->isVisible() && !type->menu()->isVisible());
+    menu->close();
+
+    const QColor red(Qt::red);
+    open(menu);
+    open(color->menu());
+    QToolButton *redTile = nullptr;
+    for (auto *tile : color->menu()->findChildren<QToolButton *>()) {
+        if (tile->property("swatchColor").value<QColor>() == red)
+            redTile = tile;
+    }
+    QVERIFY(redTile && redTile->isVisible());
+    const auto formerSwatch = color->icon().cacheKey();
+    QTest::mouseClick(redTile, Qt::LeftButton);
+    QVERIFY(!color->menu()->isVisible() && !menu->isVisible());
+    QVERIFY(color->icon().cacheKey() != formerSwatch);
+
+    QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier,
+                      view->visualRect(view->model()->index(3, 3)).center());
+    QCOMPARE(editor->currentStyle().top, (Border{u"dashed"_s, red}));
+    grid->trigger();
+    QCOMPARE(editor->borderTool(), SpreadsheetEditor::BorderTool::None);
+    open(menu);
+    QVERIFY(!grid->isChecked());
+    menu->close();
+}
+
+void SpreadsheetTests::spreadsheetContextMenus()
+{
+    auto book = Workbook::blank();
+    enter(book, 0, u"A1", u"=6*7"_s);
+    book.sheets[0].hiddenRows.insert(1);
+    book.sheets[0].hiddenColumns.insert(2);
+    book.addSheet(u"第二页"_s);
+    const auto hidden = book.addSheet(u"隐藏来源"_s);
+    QVERIFY(book.setSheetVisibility(hidden, Sheet::Hidden));
+    book.setActiveSheet(0);
+
+    MainWindow window;
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *editor = window.findChild<SpreadsheetEditor *>();
+    auto *view = window.findChild<SheetView *>();
+    auto *tabs = window.findChild<QTabBar *>(u"sheetTabs"_s);
+    QVERIFY(editor && view && tabs);
+    editor->setWorkbook(book);
+    QApplication::clipboard()->clear();
+
+    QString name;
+    QHash<QString, bool> enabled;
+    bool hasCopyIcon = false;
+    bool hasCopyHint = false;
+    const auto read = [&](QString action = {}) {
+        name.clear();
+        enabled.clear();
+        hasCopyIcon = false;
+        hasCopyHint = false;
+        QTimer::singleShot(0, &window, [&, action] {
+            auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            if (!menu || !menu->objectName().endsWith(u"ContextMenu")) {
+                menu = nullptr;
+                for (auto *candidate : editor->findChildren<QMenu *>(QString{}, Qt::FindDirectChildrenOnly)) {
+                    if (candidate->objectName().endsWith(u"ContextMenu")) {
+                        menu = candidate;
+                        break;
+                    }
+                }
+            }
+            if (!menu)
+                return;
+            name = menu->objectName();
+            QAction *activate = nullptr;
+            const auto collect = [&](QMenu *popup, const QString &prefix, const auto &collect) -> void {
+                for (auto *item : popup->actions()) {
+                    if (item->isSeparator())
+                        continue;
+                    const auto label = item->text().section(u'\t', 0, 0);
+                    const auto path = prefix + label;
+                    enabled.insert(path, item->isEnabled());
+                    if (label == u"复制") {
+                        hasCopyIcon = !item->icon().isNull();
+                        hasCopyHint = item->text().contains(u'\t') && item->shortcut().isEmpty();
+                    }
+                    if (path == action && item->isEnabled())
+                        activate = item;
+                    if (auto *child = item->menu())
+                        collect(child, path + u"/"_s, collect);
+                }
+            };
+            collect(menu, {}, collect);
+            menu->close();
+            if (activate)
+                activate->trigger();
+        });
+    };
+    const auto rightMenu = [&](QWidget *target, QPoint point, QString action = {}) {
+        read(action);
+        QContextMenuEvent event(QContextMenuEvent::Mouse, point, target->mapToGlobal(point));
+        QApplication::sendEvent(target, &event);
+        QApplication::processEvents();
+    };
+    const auto cell = [&](int row, int column) { return view->visualRect(view->model()->index(row, column)).center(); };
+
+    editor->goTo(u"B3:D4"_s);
+    auto *port = view->viewport();
+    const auto inside = cell(3, 3);
+    QMouseEvent press(QEvent::MouseButtonPress, inside, port->mapToGlobal(inside),
+                      Qt::RightButton, Qt::RightButton, Qt::NoModifier);
+    QApplication::sendEvent(port, &press);
+    rightMenu(port, inside);
+    QCOMPARE(name, u"cellContextMenu"_s);
+    QCOMPARE(view->currentAddress(), Address::parse(u"B3"));
+    QCOMPARE(view->selectedRange(), Range::parse(u"B3:D4"));
+    QVERIFY(enabled.value(u"合并单元格"_s) && !enabled.value(u"粘贴"_s));
+    QVERIFY(hasCopyIcon && hasCopyHint);
+
+    QApplication::clipboard()->setText(u"文本"_s);
+    rightMenu(port, cell(4, 4));
+    QCOMPARE(view->currentAddress(), Address::parse(u"E5"));
+    QCOMPARE(view->selectedRange(), Range::parse(u"E5"));
+    QVERIFY(enabled.value(u"选择性粘贴/粘贴值"_s));
+    QVERIFY(!enabled.value(u"选择性粘贴/粘贴公式"_s) && !enabled.value(u"合并单元格"_s));
+    editor->goTo(u"A1"_s);
+    editor->copy();
+    rightMenu(port, cell(4, 4), u"选择性粘贴/粘贴值"_s);
+    QVERIFY(enabled.value(u"选择性粘贴/粘贴公式"_s));
+    const auto pasted = editor->workbook().sheets.first().cell({4, 4});
+    QCOMPARE(pasted.value, Value::numeric(42));
+    QVERIFY(pasted.formula.isEmpty());
+
+    auto *rowHeader = view->verticalHeader()->viewport();
+    rightMenu(rowHeader, {rowHeader->width() / 2, cell(2, 0).y()}, u"取消隐藏行"_s);
+    QCOMPARE(name, u"rowContextMenu"_s);
+    QVERIFY(enabled.value(u"行高…"_s) && enabled.value(u"取消隐藏行"_s));
+    QVERIFY(!editor->workbook().sheets.first().hiddenRows.contains(1));
+    QCOMPARE(view->selectedRange(), (Range{{2, 0}, {2, MaxColumns - 1}}));
+    read();
+    QTest::keyClick(view, Qt::Key_F10, Qt::ShiftModifier);
+    QCOMPARE(name, u"rowContextMenu"_s);
+
+    auto *columnHeader = view->horizontalHeader()->viewport();
+    rightMenu(columnHeader, {cell(0, 3).x(), columnHeader->height() / 2}, u"取消隐藏列"_s);
+    QCOMPARE(name, u"columnContextMenu"_s);
+    QVERIFY(enabled.value(u"自动调整列宽"_s) && enabled.value(u"取消隐藏列"_s));
+    QVERIFY(!editor->workbook().sheets.first().hiddenColumns.contains(2));
+
+    editor->goTo(u"A1"_s);
+    rightMenu(port, cell(0, 0), u"编辑单元格"_s);
+    QVERIFY(enabled.value(u"编辑单元格"_s));
+    QTRY_VERIFY(window.focusWidget() && window.focusWidget()->objectName() == u"cellEdit");
+    auto *input = qobject_cast<QLineEdit *>(window.focusWidget());
+    QVERIFY(input && input->isVisible());
+    QTest::keyClick(input, Qt::Key_Escape);
+
+    rightMenu(tabs, tabs->tabRect(1).center(), u"向左移动"_s);
+    QCOMPARE(name, u"sheetTabContextMenu"_s);
+    QVERIFY(enabled.value(u"向左移动"_s) && !enabled.value(u"向右移动"_s));
+    QVERIFY(enabled.value(u"取消隐藏工作表…"_s));
+    QCOMPARE(editor->workbook().sheets.first().name, u"第二页"_s);
+    tabs->setFocus();
+    read();
+    QTest::keyClick(tabs, Qt::Key_F10, Qt::ShiftModifier);
+    QCOMPARE(name, u"sheetTabContextMenu"_s);
+    QVERIFY(!enabled.value(u"向左移动"_s) && enabled.value(u"向右移动"_s));
+
+    book.protectedDocument = true;
+    editor->setWorkbook(book);
+    rightMenu(port, cell(0, 0));
+    QVERIFY(enabled.value(u"复制"_s));
+    QVERIFY(!enabled.value(u"剪切"_s) && !enabled.value(u"编辑单元格"_s) && !enabled.value(u"删除"_s));
+}
+
+void SpreadsheetTests::quickFileToolsAndRecentWorkbooks()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const auto oldFormat = QSettings::defaultFormat();
+    const auto oldOrganization = QCoreApplication::organizationName();
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, folder.path());
+    QCoreApplication::setOrganizationName(u"HumpSpreadsheetTests"_s);
+    const auto restore = qScopeGuard([&] {
+        QSettings::setDefaultFormat(oldFormat);
+        QCoreApplication::setOrganizationName(oldOrganization);
+    });
+    QVERIFY(QDir(folder.path()).mkdir(u"another"_s));
+    const auto first = folder.filePath(u"预算 & 采购.csv"_s);
+    const auto second = folder.filePath(u"another/预算 & 采购.csv"_s);
+    const auto writeCsvFile = [](const QString &path, const QByteArray &data) {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+    };
+    QVERIFY(writeCsvFile(first, "11\n"));
+    QVERIFY(writeCsvFile(second, "22\n"));
+
+    {
+        MainWindow window;
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        const auto *editor = window.findChild<SpreadsheetEditor *>();
+        auto *top = window.findChild<QWidget *>(u"ribbonTop"_s);
+        auto *mark = window.findChild<QWidget *>(u"workbookMark"_s);
+        auto *recent = window.findChild<QToolButton *>(u"recentWorkbooksButton"_s);
+        QVERIFY(editor && top && mark && recent && recent->menu());
+        QVERIFY(!window.windowIcon().isNull());
+        const auto rendered = mark->grab();
+        const auto reference = window.windowIcon().pixmap(mark->size(), rendered.devicePixelRatio());
+        const auto sample = QPoint(4, 13) * rendered.devicePixelRatio();
+        QCOMPARE(rendered.toImage().pixelColor(sample), reference.toImage().pixelColor(sample));
+
+        QList<QToolButton *> buttons;
+        for (auto *tool : top->findChildren<QToolButton *>()) {
+            if (tool->property("quickFile").toBool())
+                buttons.append(tool);
+        }
+        QCOMPARE(buttons.size(), 6);
+        for (auto *tool : buttons) {
+            QCOMPARE(tool->toolButtonStyle(), Qt::ToolButtonIconOnly);
+            QCOMPARE(tool->size(), recent->size());
+            QVERIFY(!tool->icon().isNull() && !tool->accessibleName().isEmpty() && !tool->toolTip().isEmpty());
+        }
+        auto *menu = recent->menu();
+        QTest::keyClick(recent, Qt::Key_Down);
+        QVERIFY(menu->isVisible());
+        QCOMPARE(menu->actions().size(), 1);
+        QVERIFY(!menu->actions().first()->isEnabled());
+        menu->close();
+
+        QVERIFY(window.openPath(first));
+        QVERIFY(window.openPath(second));
+        QVERIFY(window.openPath(first));
+        QTest::keyClick(recent, Qt::Key_Down);
+        QVERIFY(menu->isVisible());
+        QCOMPARE(menu->actions().size(), 2);
+        QCOMPARE(menu->actions().first()->toolTip(), QFileInfo(first).canonicalFilePath());
+        QCOMPARE(menu->actions().last()->toolTip(), QFileInfo(second).canonicalFilePath());
+        QVERIFY(menu->actions().first()->text().contains(u"&&"));
+        QVERIFY(menu->actions().first()->text() != menu->actions().last()->text());
+        auto *reopen = menu->actions().last();
+        menu->close();
+        reopen->trigger();
+        QCOMPARE(editor->currentValue(), Value::numeric(22));
+    }
+
+    const auto firstCanonical = QFileInfo(first).canonicalFilePath();
+    QVERIFY(QFile::remove(first));
+    MainWindow reopened;
+    auto *fileMenu = reopened.findChild<QMenu *>(u"fileRecentWorkbooksMenu"_s);
+    QVERIFY(fileMenu);
+    fileMenu->popup(QPoint(10, 10));
+    QApplication::processEvents();
+    QCOMPARE(fileMenu->actions().size(), 2);
+    QCOMPARE(fileMenu->actions().first()->toolTip(), QFileInfo(second).canonicalFilePath());
+    QVERIFY(fileMenu->actions().first()->isEnabled());
+    QCOMPARE(fileMenu->actions().last()->toolTip(), firstCanonical);
+    QVERIFY(!fileMenu->actions().last()->isEnabled());
+    fileMenu->close();
+}
+
+void SpreadsheetTests::saveOpenedWorkbook()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const auto original = folder.filePath(u"原工作簿.xlsx"_s);
+    auto book = Workbook::blank();
+    QVERIFY(book.renameSheet(0, u"报表, O'Brien"_s));
+    enter(book, 0, u"A1", u"10"_s);
+    QString error;
+    QVERIFY2(writeXlsx(original, book, calculate(book), error), qPrintable(error));
+    ZipPackage parts;
+    QVERIFY2(readZip(original, parts, error), qPrintable(error));
+    const auto workbookPart = u"xl/workbook.xml"_s;
+    const auto worksheetPart = u"xl/worksheets/sheet1.xml"_s;
+    const auto printerPart = u"xl/printerSettings/printerSettings1.bin"_s;
+    const QByteArray printer("\x00\x01\xff\x02", 4);
+    parts[u"xl/styles.xml"_s].replace("numFmtId=\"0\"", "numFmtId=\"58\"");
+    parts[workbookPart].replace("<calcPr", "<definedNames>"
+        "<definedName name=\"_xlnm.Print_Area\" localSheetId=\"0\">'报表, O''Brien'!$A$1:$D$9,'报表, O''Brien'!$F$1</definedName>"
+        "<definedName name=\"_xlnm.Print_Titles\" localSheetId=\"0\">'报表, O''Brien'!$1:$2,'报表, O''Brien'!$A:$B</definedName>"
+        "</definedNames><calcPr");
+    parts[workbookPart].replace("</workbook>", "<extLst><ext uri=\"{140A7094-0E35-4892-8432-C4D2E57EDEB5}\">"
+        "<x15:workbookPr xmlns:x15=\"http://schemas.microsoft.com/office/spreadsheetml/2010/11/main\" chartTrackingRefBase=\"1\"/>"
+        "</ext></extLst></workbook>");
+    parts[worksheetPart].replace("<dimension", "<sheetPr><pageSetUpPr fitToPage=\"1\"/></sheetPr><dimension");
+    parts[worksheetPart].replace("</worksheet>", "<printOptions gridLines=\"1\"/>"
+        "<pageMargins left=\"0.25\" right=\"0.25\" top=\"0.75\" bottom=\"0.75\" header=\"0.3\" footer=\"0.3\"/>"
+        "<pageSetup xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" orientation=\"landscape\" "
+        "paperSize=\"9\" fitToHeight=\"0\" r:id=\"rId1\"/></worksheet>");
+    parts[u"xl/worksheets/_rels/sheet1.xml.rels"_s] = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/printerSettings\" "
+        "Target=\"../printerSettings/printerSettings1.bin\"/></Relationships>";
+    parts[u"[Content_Types].xml"_s].replace("</Types>", "<Override PartName=\"/xl/printerSettings/printerSettings1.bin\" "
+        "ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings\"/></Types>");
+    parts[printerPart] = printer;
+    QVERIFY2(writeZip(original, parts, error), qPrintable(error));
+
+    MainWindow window;
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QVERIFY(window.openPath(original));
+    auto *editor = window.findChild<SpreadsheetEditor *>();
+    auto *formula = window.findChild<QLineEdit *>(u"formulaInput"_s);
+    QVERIFY(editor && formula);
+    QVERIFY2(editor->workbook().compatibility.isEmpty(), qPrintable(editor->workbook().compatibility.values().join(u'、')));
+    const auto quickButtons = window.findChild<QWidget *>(u"ribbonTop"_s)->findChildren<QToolButton *>();
+    const auto saveButton = std::ranges::find_if(quickButtons, [](const QToolButton *button) {
+        return button->accessibleName() == u"保存";
+    });
+    QVERIFY(saveButton != quickButtons.end());
+    auto *save = *saveButton;
+    formula->setFocus();
+    formula->selectAll();
+    QTest::keyClicks(formula, "25");
+    QTest::keyClick(formula, Qt::Key_Return);
+    const auto nativeDialogsDisabled = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    const auto restore = qScopeGuard([&] { QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, nativeDialogsDisabled); });
+    bool unexpectedDialog = false;
+    QTimer::singleShot(0, &window, [&] {
+        if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+            unexpectedDialog = true;
+            dialog->reject();
+        }
+    });
+    save->click();
+    QApplication::processEvents();
+    QVERIFY(!unexpectedDialog);
+    QVERIFY(editor->history()->isClean());
+
+    Workbook reopened;
+    QVERIFY2(readXlsx(original, reopened, error), qPrintable(error));
+    QVERIFY(reopened.compatibility.isEmpty());
+    const auto edited = reopened.sheets.first().cell({0, 0});
+    QCOMPARE(edited.value, Value::numeric(25));
+    QCOMPARE(reopened.style(edited.style).originalNumberFormatId, 58);
+    QCOMPARE(reopened.chartTrackingRefBase, std::optional(true));
+    const auto &print = reopened.sheets.first().print;
+    QCOMPARE(print.pageProperties.value(u"fitToPage"_s), u"1"_s);
+    QCOMPARE(print.options.value(u"gridLines"_s), u"1"_s);
+    QCOMPARE(print.margins.value(u"left"_s), u"0.25"_s);
+    QCOMPARE(print.setup.value(u"orientation"_s), u"landscape"_s);
+    QCOMPARE(print.setup.value(u"paperSize"_s), u"9"_s);
+    QCOMPARE(print.printerSettings, printer);
+    QCOMPARE(print.areas, (QList<Range>{Range::parse(u"A1:D9"), Range::parse(u"F1")}));
+    QCOMPARE(print.titles.size(), 2);
+    QVERIFY(print.titles.first().rows && !print.titles.last().rows);
+    QCOMPARE(reopened.shiftSheet(0, Sheet::Axis::Row, 0, 1), Sheet::ShiftResult::Changed);
+    QCOMPARE(reopened.sheets.first().print.areas.first().name(), u"A2:D10"_s);
+    QCOMPARE(reopened.sheets.first().print.titles.first().range.first.row, 1);
+    QCOMPARE(reopened.sheets.first().print.titles.last().range.first.row, 0);
+
+    parts[workbookPart].replace("</definedNames>", "<definedName name=\"TaxRate\">0.06</definedName></definedNames>");
+    const auto withName = folder.filePath(u"需要兼容副本.xlsx"_s);
+    QVERIFY2(writeZip(withName, parts, error), qPrintable(error));
+    QVERIFY(window.openPath(withName));
+    QVERIFY(!editor->workbook().compatibility.isEmpty());
+    bool explained = false;
+    QTimer::singleShot(0, &window, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (auto *message = qobject_cast<QMessageBox *>(dialog))
+            explained = message->text().contains(u"名称") && message->text().contains(u"另存副本");
+        if (dialog)
+            dialog->reject();
+    });
+    save->click();
+    QVERIFY(explained);
+    ZipPackage untouched;
+    QVERIFY2(readZip(withName, untouched, error), qPrintable(error));
+    QCOMPARE(untouched, parts);
+}
+
+void SpreadsheetTests::namedStylesRoundTrip()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const auto path = folder.filePath(u"命名样式.xlsx"_s);
+    auto book = Workbook::blank();
+    enter(book, 0, u"A1", u"42"_s);
+    auto &sheet = book.sheets[0];
+    sheet.conditionalFormats.append({.range = Range::parse(u"A1"), .kind = ConditionalFormat::Kind::Greater, .first = 5});
+    QString error;
+    QVERIFY2(writeXlsx(path, book, calculate(book), error), qPrintable(error));
+    ZipPackage parts;
+    QVERIFY2(readZip(path, parts, error), qPrintable(error));
+    const auto stylesPath = u"xl/styles.xml"_s;
+    const auto themePath = u"xl/theme/theme1.xml"_s;
+    const auto sheetPath = u"xl/worksheets/sheet1.xml"_s;
+    const QByteArray formatting = R"xml(<x:styleSheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" mc:Ignorable="x14">
+      <x:numFmts count="1"><x:numFmt numFmtId="164" formatCode="0.0000"/></x:numFmts>
+      <x:fonts count="1"><x:font><x:sz val="11"/><x:color theme="4"/><x:name val="Cambria"/><x:scheme val="major"/></x:font></x:fonts>
+      <x:fills count="2"><x:fill><x:patternFill patternType="none"/></x:fill><x:fill><x:patternFill patternType="gray125"/></x:fill></x:fills>
+      <x:borders count="1"><x:border><x:left/><x:right/><x:top/><x:bottom/><x:diagonal/></x:border></x:borders>
+      <x:cellStyleXfs count="2">
+        <x:xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
+        <x:xf numFmtId="164" fontId="0" fillId="0" borderId="0"><x:alignment vertical="center"/></x:xf>
+      </x:cellStyleXfs>
+      <x:cellXfs count="2">
+        <x:xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+        <x:xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="1" applyNumberFormat="0"/>
+      </x:cellXfs>
+      <x:cellStyles count="2"><x:cellStyle name="Normal" xfId="0" builtinId="0"/><x:cellStyle name="月度报表" xfId="1"/></x:cellStyles>
+      <x:dxfs count="1"><x:dxf><x:fill><x:patternFill><x:bgColor rgb="FF00FF00"/></x:patternFill></x:fill></x:dxf></x:dxfs>
+      <x:extLst><x:ext uri="{EB79DEF2-80B8-43E5-95BD-54CBDDF9020C}"><x14:slicerStyles defaultSlicerStyle="SlicerStyleLight1"/></x:ext></x:extLst>
+    </x:styleSheet>)xml";
+    const QByteArray theme = R"xml(<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Report">
+       <a:themeElements><a:clrScheme name="Report"><a:accent1><a:srgbClr val="123456"/></a:accent1></a:clrScheme></a:themeElements>
+    </a:theme>)xml";
+    parts[stylesPath] = formatting;
+    parts[themePath] = theme;
+    parts[sheetPath].replace("<c r=\"A1\"", "<c r=\"A1\" s=\"1\"");
+    parts[u"xl/_rels/workbook.xml.rels"_s].replace("</Relationships>",
+        "<Relationship Id=\"reportTheme\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme\" Target=\"theme/theme1.xml\"/></Relationships>");
+    parts[u"[Content_Types].xml"_s].replace("</Types>",
+        "<Override PartName=\"/xl/theme/theme1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.theme+xml\"/></Types>");
+    QVERIFY2(writeZip(path, parts, error), qPrintable(error));
+
+    Workbook reopened;
+    QVERIFY2(readXlsx(path, reopened, error), qPrintable(error));
+    QVERIFY2(reopened.compatibility.isEmpty(), qPrintable(reopened.compatibility.values().join(u'、')));
+    const auto cell = reopened.sheets.first().cell({0, 0});
+    QCOMPARE(cell.style, 1);
+    QCOMPARE(reopened.style(1).numberFormat, u"0.0000"_s);
+    QCOMPARE(reopened.style(1).vertical, Qt::AlignVCenter);
+    QCOMPARE(reopened.style(1).foreground, QColor(u"#123456"_s));
+    enter(reopened, 0, u"A1", u"17"_s);
+    QVERIFY2(writeXlsx(path, reopened, calculate(reopened), error), qPrintable(error));
+    QVERIFY2(readZip(path, parts, error), qPrintable(error));
+    QCOMPARE(parts.value(stylesPath), formatting);
+    QCOMPARE(parts.value(themePath), theme);
+
+    auto modified = reopened.style(1);
+    modified.bold = true;
+    modified.horizontal = Qt::AlignRight;
+    modified.numberFormat = u"0.00000"_s;
+    const auto newStyle = reopened.registerStyle(modified);
+    auto newCell = reopened.sheets.first().cell({0, 0});
+    newCell.style = newStyle;
+    reopened.sheets[0].setCell({0, 1}, newCell);
+    reopened.sheets[0].conditionalFormats.append({.range = Range::parse(u"B1"), .kind = ConditionalFormat::Kind::Equal, .first = 17});
+    QVERIFY2(writeXlsx(path, reopened, calculate(reopened), error), qPrintable(error));
+    QVERIFY2(readXlsx(path, book, error), qPrintable(error));
+    QVERIFY2(book.compatibility.isEmpty(), qPrintable(book.compatibility.values().join(u'、')));
+    QCOMPARE(book.sheets.first().cell({0, 0}).style, 1);
+    QCOMPARE(book.sheets.first().cell({0, 1}).style, newStyle);
+    QCOMPARE(book.style(newStyle).numberFormat, modified.numberFormat);
+    QVERIFY(book.style(newStyle).bold);
+    QCOMPARE(book.style(newStyle).vertical, Qt::AlignVCenter);
+    QCOMPARE(book.style(newStyle).foreground, modified.foreground);
+    QCOMPARE(book.sheets.first().conditionalFormats.at(0).originalDifferentialId, 0);
+    QCOMPARE(book.sheets.first().conditionalFormats.at(1).originalDifferentialId, 1);
+
+    QVERIFY2(readZip(path, parts, error), qPrintable(error));
+    const auto outputStyles = parts.value(stylesPath);
+    QVERIFY(outputStyles.contains("xfId=\"1\"") && outputStyles.contains("月度报表"));
+    QVERIFY(outputStyles.contains("mc:Ignorable=\"x14\"") && outputStyles.contains("x14:slicerStyles"));
+    QVERIFY2(writeXlsx(path, book, calculate(book), error), qPrintable(error));
+    QVERIFY2(readZip(path, parts, error), qPrintable(error));
+    QCOMPARE(parts.value(stylesPath), outputStyles);
+}
+
+void SpreadsheetTests::sheetTabLabels()
+{
+    auto book = Workbook::blank();
+    const auto ten = u"一二三四五六七八九十"_s;
+    const auto eleven = ten + u"一"_s;
+    const auto unicode = u"一二三四五六七八九📊表"_s;
+    QVERIFY(book.renameSheet(0, ten));
+    QCOMPARE(book.addSheet(eleven), 1);
+    QCOMPARE(book.addSheet(unicode), 2);
+    QCOMPARE(book.addSheet(u"采购&销售"_s), 3);
+    QVERIFY(book.setActiveSheet(0));
+
+    SpreadsheetEditor editor;
+    editor.resize(350, 280);
+    editor.setWorkbook(book);
+    editor.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&editor));
+    auto *tabs = editor.findChild<QTabBar *>(u"sheetTabs"_s);
+    QVERIFY(tabs);
+    QCOMPARE(tabs->elideMode(), Qt::ElideNone);
+    QVERIFY(tabs->usesScrollButtons());
+    QCOMPARE(tabs->tabText(0), ten);
+    QCOMPARE(tabs->tabText(1), ten + u'…');
+    QCOMPARE(tabs->tabText(2), u"一二三四五六七八九📊…"_s);
+    QCOMPARE(tabs->tabText(3), u"采购&&销售"_s);
+    QCOMPARE(tabs->tabToolTip(1), eleven);
+    QCOMPARE(tabs->tabToolTip(2), unicode);
+    QCOMPARE(tabs->tabToolTip(3), u"采购&销售"_s);
+
+    tabs->setCurrentIndex(1);
+    QCOMPARE(editor.workbook().sheets.at(editor.workbook().active).name, eleven);
+    tabs->setCurrentIndex(2);
+    QCOMPARE(editor.workbook().sheets.at(editor.workbook().active).name, unicode);
+}
+
+QTEST_MAIN(SpreadsheetTests)
