@@ -4,7 +4,11 @@ English · [简体中文](README.zh-CN.md)
 
 HumpSpreadsheet is an open-source desktop spreadsheet editor built with C++20 and Qt 6 Widgets. Open and edit Excel XLSX workbooks, import CSV files, calculate formulas, and create charts locally. The app supports English and Simplified Chinese, with macOS as its primary tested platform.
 
-[Features](#features) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Build from source](#build-from-source) · [MIT License](#license)
+[Download](#download) · [Features](#features) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Build from source](#build-from-source) · [MIT License](#license)
+
+## Download
+
+Download the latest DMG, open it, and drag HumpSpreadsheet to Applications. Version 0.1.1 and later support macOS 15.0 or later on Apple Silicon and Intel Macs. The DMG includes the Qt runtime. [Latest GitHub release](https://github.com/jenson-zhang-Linghao/hump-office-spreadsheet-app/releases/latest)
 
 ![HumpSpreadsheet in English. The Data ribbon sits above a worksheet with monthly sales figures and a linked line chart.](docs/screenshots/data-en.png)
 

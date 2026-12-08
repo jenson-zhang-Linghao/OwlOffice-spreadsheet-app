@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.21)
-project(HumpSpreadsheet VERSION 0.1.0 LANGUAGES CXX)
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin" AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET
+   AND "$ENV{MACOSX_DEPLOYMENT_TARGET}" STREQUAL "")
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING "Minimum macOS deployment version")
+endif()
+project(HumpSpreadsheet VERSION 0.1.1 LANGUAGES CXX)
 
 find_package(Qt6 6.10 REQUIRED COMPONENTS Widgets Xml PrintSupport)
 find_package(LibArchive QUIET)
@@ -88,6 +92,10 @@ qt_add_executable(HumpSpreadsheet WIN32 MACOSX_BUNDLE src/main.cpp)
 target_link_libraries(HumpSpreadsheet PRIVATE hump_spreadsheet_widgets)
 target_compile_definitions(HumpSpreadsheet PRIVATE HUMP_SPREADSHEET_VERSION="${PROJECT_VERSION}")
 if(APPLE)
+    if(CMAKE_OSX_DEPLOYMENT_TARGET)
+        set(spreadsheet_minimum_system_version
+            "<key>LSMinimumSystemVersion</key><string>${CMAKE_OSX_DEPLOYMENT_TARGET}</string>")
+    endif()
     set(spreadsheet_app_icon resources/macos/HumpSpreadsheet.icns)
     set_source_files_properties(${spreadsheet_app_icon} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
     target_sources(HumpSpreadsheet PRIVATE ${spreadsheet_app_icon})

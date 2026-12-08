@@ -4,7 +4,11 @@
 
 HumpSpreadsheet 是一款原生桌面电子表格编辑器。可以用它打开和编辑 XLSX 工作簿、从 CSV 导入数据、编写公式，以及整理和绘制报表。文件读写、表格渲染和公式计算都在本地完成。应用支持简体中文和英文界面，以 macOS 为主要验证平台。
 
-[产品截图](#产品截图) · [产品功能](#产品功能) · [快速上手](#快速上手) · [工作原理](#工作原理) · [构建和启动](#构建和启动) · [MIT 许可证](#许可证)
+[下载](#下载) · [产品截图](#产品截图) · [产品功能](#产品功能) · [快速上手](#快速上手) · [工作原理](#工作原理) · [构建和启动](#构建和启动) · [MIT 许可证](#许可证)
+
+## 下载
+
+下载并打开最新版 DMG，将 HumpSpreadsheet 拖入「应用程序」。从 0.1.1 起支持 macOS 15.0 或以上的 Apple Silicon 和 Intel Mac。DMG 内置 Qt 运行库。 [GitHub 最新发行版](https://github.com/jenson-zhang-Linghao/hump-office-spreadsheet-app/releases/latest)
 
 ## 产品截图
 

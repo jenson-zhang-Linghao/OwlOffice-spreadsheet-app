@@ -1,0 +1,73 @@
+name: Verify macOS release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to verify
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  launch:
+    name: macOS 15 on ${{ matrix.architecture }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            architecture: Apple Silicon
+          - runner: macos-15-intel
+            architecture: Intel
+    steps:
+      - name: Download and verify release files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/release-check"
+          cd "$RUNNER_TEMP/release-check"
+          gh release download --pattern "HumpSpreadsheet-$RELEASE_TAG-macos-universal.dmg" \
+            --pattern SHA256SUMS.txt -- "$RELEASE_TAG"
+          shasum -a 256 -c SHA256SUMS.txt
+
+      - name: Launch the packaged app
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/release-check"
+          mount_dir=$(mktemp -d "$RUNNER_TEMP/hump-dmg.XXXXXX")
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" ./*.dmg
+          trap 'hdiutil detach "$mount_dir"' EXIT
+          app="$mount_dir/HumpSpreadsheet.app"
+          codesign --verify --deep --strict "$app"
+          test "$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")" = 15.0
+          python3 - "$app" <<'PY'
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          executable = Path(sys.argv[1]) / "Contents/MacOS/HumpSpreadsheet"
+          env = {key: value for key, value in os.environ.items()
+                 if not key.startswith(("QT_", "DYLD_"))}
+          env["QT_DEBUG_PLUGINS"] = "1"
+          with subprocess.Popen([executable], env=env, stderr=subprocess.PIPE, text=True) as app:
+              try:
+                  _, log = app.communicate(timeout=5)
+              except subprocess.TimeoutExpired:
+                  app.terminate()
+                  _, log = app.communicate(timeout=5)
+              else:
+                  sys.exit(f"Application exited early with status {app.returncode}\n{log}")
+          if not any("loaded library" in line and "/PlugIns/platforms/libqcocoa.dylib" in line
+                     for line in log.splitlines()):
+              sys.exit(f"Packaged Cocoa plugin did not load\n{log}")
+          print("Application launched with the packaged Cocoa plugin")
+          PY
