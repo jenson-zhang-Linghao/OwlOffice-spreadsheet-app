@@ -2949,8 +2949,19 @@ void SpreadsheetTests::bilingualInterface()
         QVERIFY(protectedBook->text().contains(u"read-only mode"));
         QCOMPARE(editor->workbook().sheets.first().cell({0, 0}).value, Value::string(u"中文工作簿"_s));
         QCOMPARE(result(editor->workbook(), editor->results(), 0, u"B1"), Value::numeric(5));
+
+        QString restartMessage;
+        QTimer::singleShot(0, &window, [&] {
+            if (auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                restartMessage = dialog->text();
+                dialog->accept();
+            }
+        });
+        languages->actions().first()->trigger();
+        QVERIFY(restartMessage.contains(u"Restart HumpSpreadsheet"));
+        QCOMPARE(preferredUiLanguage(), UiLanguage::SimplifiedChinese);
+        QCOMPARE(ribbon->tabText(0), u"Home"_s);
     }
-    saveUiLanguagePreference(UiLanguage::SimplifiedChinese);
     setUiLanguage(preferredUiLanguage());
     MainWindow window;
     QCOMPARE(window.findChild<QMenu *>(u"languageMenu"_s)->title(), u"语言"_s);

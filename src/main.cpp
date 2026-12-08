@@ -6,7 +6,6 @@
 #include <QPointer>
 #include <QTranslator>
 #include <utility>
-#include <utility>
 
 namespace {
 
