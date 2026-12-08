@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ui/ribbon/RibbonMenus.h"
+#include "ui/UiLanguage.h"
 
 #include <QBoxLayout>
 #include <QFrame>
@@ -78,7 +79,10 @@ inline QToolButton *tool(QLayout *layout, const QString &text, const QString &de
         result->setToolButtonStyle(kind == Button::Icon ? Qt::ToolButtonIconOnly
             : kind == Button::Large ? Qt::ToolButtonTextUnderIcon : Qt::ToolButtonTextBesideIcon);
         result->setFixedHeight(kind == Button::Large ? 63 : 25);
-        const int labelWidth = result->fontMetrics().horizontalAdvance(text);
+        auto font = result->font();
+        if (uiLanguage() == UiLanguage::English)
+            font.setPixelSize(14);
+        const int labelWidth = QFontMetrics(font).horizontalAdvance(text);
         result->setMinimumWidth(kind == Button::Large ? qMax(51, labelWidth + 24)
             : kind == Button::Icon ? 26 : qMax(52, labelWidth + 35));
     }

@@ -1,4 +1,5 @@
 #include "ui/ribbon/Ribbon.h"
+#include "ui/UiLanguage.h"
 #include "editor/SpreadsheetEditor.h"
 #include "ui/ribbon/RibbonWidgets.h"
 #include "ui/ribbon/RibbonScrollArea.h"
@@ -72,7 +73,7 @@ int numberFormatIndex(const QComboBox &menu, const QString &code)
     const int id = builtinNumberFormatId(code);
     // Keep the workbook's original format code. These rows describe common variants.
     if (code.startsWith(u"_(") && code.contains(u'*'))
-        return menu.findText(u"会计专用"_s);
+        return menu.findText(uiText(u"会计专用"));
     if ((id >= 14 && id <= 17) || code == u"yyyy-mm-dd")
         return menu.findData(u"yyyy/m/d"_s);
     if ((id >= 18 && id <= 21) || (id >= 45 && id <= 47))
@@ -111,8 +112,11 @@ Ribbon::Ribbon(SpreadsheetEditor &editor, const QList<QAction *> &fileActions,
     topLayout->addWidget(new WorkbookMark(top));
     auto *tabs = new QTabBar(top);
     tabs->setObjectName(u"ribbonTabs"_s);
-    tabs->setAccessibleName(u"功能区选项卡"_s);
+    tabs->setAccessibleName(uiText(u"功能区选项卡"));
     tabs->setExpanding(false);
+    tabs->setUsesScrollButtons(false);
+    tabs->setElideMode(Qt::ElideNone);
+    tabs->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
     tabs->setDrawBase(false);
     topLayout->addWidget(tabs);
     topLayout->addStretch();
@@ -144,8 +148,8 @@ Ribbon::Ribbon(SpreadsheetEditor &editor, const QList<QAction *> &fileActions,
     auto *recent = quickButton();
     recent->setObjectName(u"recentWorkbooksButton"_s);
     recent->setIcon(tintedIcon(u"recentFiles", QuickIconColor));
-    recent->setAccessibleName(u"最近打开"_s);
-    recent->setToolTip(u"最近打开"_s);
+    recent->setAccessibleName(uiText(u"最近打开"));
+    recent->setToolTip(uiText(u"最近打开"));
     auto *recentMenu = ribbon::menu(recent);
     recent->setFixedSize(31, 28);
     recentMenu->setObjectName(u"quickRecentWorkbooksMenu"_s);
@@ -155,51 +159,51 @@ Ribbon::Ribbon(SpreadsheetEditor &editor, const QList<QAction *> &fileActions,
     pages->setObjectName(u"ribbonPages"_s);
     layout->addWidget(pages);
 
-    auto *home = page(tabs, pages, u"开始"_s);
+    auto *home = page(tabs, pages, uiText(u"开始"));
     buildHome(home);
 
-    auto *insert = page(tabs, pages, u"插入"_s);
-    auto *formula = page(tabs, pages, u"公式"_s);
+    auto *insert = page(tabs, pages, uiText(u"插入"));
+    auto *formula = page(tabs, pages, uiText(u"公式"));
     const int formulaIndex = tabs->count() - 1;
-    auto *table = row(group(insert, u"表格"_s, false));
-    m_editControls.append(tool(table, u"表格"_s, u"创建表格"_s,
+    auto *table = row(group(insert, uiText(u"表格"), false));
+    m_editControls.append(tool(table, uiText(u"表格"), uiText(u"创建表格"),
         [this] { m_editor.insertTable(); }, false, u"tableFormat", Button::Large));
-    auto *illustrations = row(group(insert, u"插图"_s, false));
-    auto *picture = tool(illustrations, u"图片"_s, u"插入图片"_s,
+    auto *illustrations = row(group(insert, uiText(u"插图"), false));
+    auto *picture = tool(illustrations, uiText(u"图片"), uiText(u"插入图片"),
         [this] { m_editor.insertPicture(); }, false, u"picture", Button::Large);
     m_editControls.append(picture);
     auto *pictureMenu = menu(picture, true);
-    pictureMenu->addAction(icon(u"picture"), u"从本机插入图片…"_s, &m_editor, &SpreadsheetEditor::insertPicture);
-    pictureMenu->addAction(icon(u"deleteCells"), u"按锚点单元格删除图片"_s, &m_editor, &SpreadsheetEditor::removePicture);
+    pictureMenu->addAction(icon(u"picture"), uiText(u"从本机插入图片…"), &m_editor, &SpreadsheetEditor::insertPicture);
+    pictureMenu->addAction(icon(u"deleteCells"), uiText(u"按锚点单元格删除图片"), &m_editor, &SpreadsheetEditor::removePicture);
 
     buildChartGroup(insert);
 
-    auto *references = row(group(insert, u"备注和公式"_s, false));
-    m_editControls.append(tool(references, u"备注"_s, u"插入或编辑备注"_s,
+    auto *references = row(group(insert, uiText(u"备注和公式"), false));
+    m_editControls.append(tool(references, uiText(u"备注"), uiText(u"插入或编辑备注"),
         [this] { m_editor.editNote(); }, false, u"comment", Button::Large));
-    tool(references, u"公式"_s, u"切换到公式选项卡"_s,
+    tool(references, uiText(u"公式"), uiText(u"切换到公式选项卡"),
         [tabs, formulaIndex] { tabs->setCurrentIndex(formulaIndex); }, false, u"sigma", Button::Large);
 
-    auto *sheets = row(group(insert, u"工作表和行列"_s, false));
-    auto *addSheet = tool(sheets, u"新增工作表"_s, u"新增工作表"_s,
+    auto *sheets = row(group(insert, uiText(u"工作表和行列"), false));
+    auto *addSheet = tool(sheets, uiText(u"新增工作表"), uiText(u"新增工作表"),
         [this] { m_editor.addSheet(); }, false, u"fileNew", Button::Large);
     addSheet->setIcon(tintedIcon(u"fileNew", QColor(u"#345347"_s)));
     m_editControls.append(addSheet);
-    auto *structure = tool(sheets, u"行和列"_s, u"插入或删除行和列"_s, {}, false, u"insertCells", Button::Large);
+    auto *structure = tool(sheets, uiText(u"行和列"), uiText(u"插入或删除行和列"), {}, false, u"insertCells", Button::Large);
     m_editControls.append(structure);
     auto *structureMenu = menu(structure);
-    structureMenu->addAction(icon(u"insertCells"), u"插入行"_s, this, [this] { m_editor.changeAxis(true, true); });
-    structureMenu->addAction(icon(u"insertCells"), u"插入列"_s, this, [this] { m_editor.changeAxis(false, true); });
+    structureMenu->addAction(icon(u"insertCells"), uiText(u"插入行"), this, [this] { m_editor.changeAxis(true, true); });
+    structureMenu->addAction(icon(u"insertCells"), uiText(u"插入列"), this, [this] { m_editor.changeAxis(false, true); });
     structureMenu->addSeparator();
-    structureMenu->addAction(icon(u"deleteCells"), u"删除行"_s, this, [this] { m_editor.changeAxis(true, false); });
-    structureMenu->addAction(icon(u"deleteCells"), u"删除列"_s, this, [this] { m_editor.changeAxis(false, false); });
+    structureMenu->addAction(icon(u"deleteCells"), uiText(u"删除行"), this, [this] { m_editor.changeAxis(true, false); });
+    structureMenu->addAction(icon(u"deleteCells"), uiText(u"删除列"), this, [this] { m_editor.changeAxis(false, false); });
 
     buildFormulas(formula);
 
-    auto *data = page(tabs, pages, u"数据"_s);
+    auto *data = page(tabs, pages, uiText(u"数据"));
     buildData(data);
 
-    buildView(page(tabs, pages, u"视图"_s));
+    buildView(page(tabs, pages, uiText(u"视图")));
 
     const auto switchPage = [pages, home](int index) {
         pages->setCurrentIndex(index);
@@ -229,7 +233,7 @@ void Ribbon::syncSelection()
     ChoiceMenus::syncSize(*m_size, style.pointSize);
     const auto code = numberFormatKind(style.numberFormat) == NumberFormatKind::General ? QString{} : style.numberFormat;
     const auto index = numberFormatIndex(*m_format, code);
-    m_format->setItemText(m_format->count() - 1, index < 0 ? u"自定义格式…"_s : u"更多数字格式…"_s);
+    m_format->setItemText(m_format->count() - 1, index < 0 ? uiText(u"自定义格式…") : uiText(u"更多数字格式…"));
     m_format->setCurrentIndex(index < 0 ? m_format->count() - 1 : index);
     m_format->setToolTip(code.isEmpty() ? m_format->currentText() : code);
     m_bold->setChecked(style.bold);

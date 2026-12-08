@@ -1,4 +1,5 @@
 #include "io/xlsx/XlsxFile.h"
+#include "ui/UiLanguage.h"
 #include "io/xlsx/XlsxStyles.h"
 #include "io/xlsx/XlsxHome.h"
 #include "io/xlsx/XlsxPictures.h"
@@ -32,8 +33,8 @@ using namespace xlsx;
 constexpr auto ManualVisibilityNs = u"urn:hump-office:spreadsheet:manual-row-visibility";
 constexpr auto ChartTrackingUri = u"{140A7094-0E35-4892-8432-C4D2E57EDEB5}";
 constexpr auto Excel2013Ns = u"http://schemas.microsoft.com/office/spreadsheetml/2010/11/main";
-const auto AdvancedWorkbook = u"名称、数据透视表或工作簿扩展"_s;
-const auto AdvancedPrinting = u"部分打印设置"_s;
+constexpr QStringView AdvancedWorkbook = u"名称、数据透视表或工作簿扩展";
+constexpr QStringView AdvancedPrinting = u"部分打印设置";
 
 struct Relationship
 {
@@ -86,7 +87,7 @@ QString readString(QXmlStreamReader &xml, Workbook &book)
         if (xml.name() == u"t") {
             result += decodeExcelText(xml.readElementText());
         } else if (xml.name() == u"r") {
-            book.compatibility.insert(u"单元格富文本"_s);
+            book.compatibility.insert(uiText(u"单元格富文本"));
             result += readString(xml, book);
         } else {
             xml.skipCurrentElement();
@@ -99,7 +100,7 @@ bool readSharedStrings(const QByteArray &bytes, QList<QString> &strings, Workboo
 {
     QXmlStreamReader xml(bytes);
     if (!xml.readNextStartElement() || xml.name() != u"sst") {
-        error = u"无法读取 XLSX 字符串表。"_s;
+        error = uiText(u"无法读取 XLSX 字符串表。");
         return false;
     }
     while (xml.readNextStartElement()) {
@@ -186,7 +187,7 @@ public:
     bool read(QString &error)
     {
         if (!m_xml.readNextStartElement() || m_xml.name() != u"worksheet") {
-            error = u"工作表“%1”的 XML 无效。"_s.arg(m_sheet.name);
+            error = uiText(u"工作表“%1”的 XML 无效。").arg(m_sheet.name);
             return false;
         }
         while (m_xml.readNextStartElement()) {
@@ -201,10 +202,10 @@ public:
                 readViews();
             } else if (name == u"autoFilter") {
                 if (!readFilter(m_xml, m_sheet.filter))
-                    m_book.compatibility.insert(u"高级筛选或排序设置"_s);
+                    m_book.compatibility.insert(uiText(u"高级筛选或排序设置"));
             } else if (name == u"conditionalFormatting") {
                 if (!readConditionalFormats(m_xml, m_differential, m_rules))
-                    m_book.compatibility.insert(u"高级条件格式"_s);
+                    m_book.compatibility.insert(uiText(u"高级条件格式"));
             } else if (name == u"extLst") {
                 readExtensions();
             } else if (name == u"sheetPr") {
@@ -217,7 +218,7 @@ public:
             }
         }
         if (m_xml.hasError()) {
-            error = u"工作表“%1”读取失败（%2）。"_s.arg(m_sheet.name, m_xml.errorString());
+            error = uiText(u"工作表“%1”读取失败（%2）。").arg(m_sheet.name, m_xml.errorString());
             return false;
         }
         std::stable_sort(m_rules.begin(), m_rules.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
@@ -226,7 +227,7 @@ public:
         for (auto it = m_sharedFollowers.cbegin(); it != m_sharedFollowers.cend(); ++it) {
             const auto base = m_shared.constFind(it->id);
             if (base == m_shared.cend()) {
-                error = u"工作表“%1”中的共享公式缺少源单元格。"_s.arg(m_sheet.name);
+                error = uiText(u"工作表“%1”中的共享公式缺少源单元格。").arg(m_sheet.name);
                 return false;
             }
             const auto address = Address::fromKey(it.key());
@@ -244,7 +245,7 @@ private:
         while (m_xml.readNextStartElement()) {
             if (m_xml.name() == u"pageSetUpPr") {
                 if (!readPageAttributes(m_xml, m_sheet.print.pageProperties))
-                    m_book.compatibility.insert(AdvancedPrinting);
+                    m_book.compatibility.insert(uiText(AdvancedPrinting));
             } else {
                 m_xml.skipCurrentElement();
             }
@@ -257,7 +258,7 @@ private:
             : name == u"pageSetup" ? m_sheet.print.setup : m_sheet.print.options;
         auto *printer = name == u"pageSetup" ? &m_printerId : nullptr;
         if (!readPageAttributes(m_xml, attributes, printer))
-            m_book.compatibility.insert(AdvancedPrinting);
+            m_book.compatibility.insert(uiText(AdvancedPrinting));
     }
 
     void readProperty(QStringView name)
@@ -267,23 +268,23 @@ private:
             m_sheet.defaultRowHeight = pixelDimension(attrs.value(u"defaultRowHeight").toDouble(), 4.0 / 3, 0, 546, 26);
             m_sheet.defaultColumnWidth = pixelDimension(attrs.value(u"defaultColWidth").toDouble(), 7, 5, 1790, 104);
             if (flag(attrs.value(u"zeroHeight")))
-                m_book.compatibility.insert(u"工作表默认隐藏行"_s);
+                m_book.compatibility.insert(uiText(u"工作表默认隐藏行"));
         } else if (name == u"sheetProtection" && flag(attrs.value(u"sheet"))) {
             m_book.protectedDocument = true;
         } else if (name == u"sortState") {
-            m_book.compatibility.insert(u"高级筛选或排序设置"_s);
+            m_book.compatibility.insert(uiText(u"高级筛选或排序设置"));
         } else if (name == u"dataValidations" || name == u"hyperlinks") {
-            m_book.compatibility.insert(u"数据验证或超链接"_s);
+            m_book.compatibility.insert(uiText(u"数据验证或超链接"));
         } else if (name == u"drawing" && m_drawingId.isEmpty() && !attrs.value(OfficeRelsNs, u"id").isEmpty()) {
             m_drawingId = attrs.value(OfficeRelsNs, u"id").toString();
         } else if (name == u"drawing" || (name == u"legacyDrawing" && !m_knownNoteDrawing) || (name == u"tableParts" && !m_knownTables)
                    || name == u"picture" || name == u"oleObjects" || name == u"controls") {
-            m_book.compatibility.insert(u"图表、图片、批注、表格对象或控件"_s);
+            m_book.compatibility.insert(uiText(u"图表、图片、批注、表格对象或控件"));
         } else if (name == u"headerFooter" || name == u"rowBreaks" || name == u"colBreaks" || name == u"legacyDrawingHF") {
-            m_book.compatibility.insert(AdvancedPrinting);
+            m_book.compatibility.insert(uiText(AdvancedPrinting));
         } else if (name == u"AlternateContent" || name == u"protectedRanges"
                    || name == u"scenarios" || name == u"customSheetViews" || name == u"sheetCalcPr") {
-            m_book.compatibility.insert(u"扩展工作表设置"_s);
+            m_book.compatibility.insert(uiText(u"扩展工作表设置"));
         }
     }
 
@@ -303,7 +304,7 @@ private:
                 m_sheet.zoom = qBound(MinSheetZoom, zoom, MaxSheetZoom);
             const auto view = attrs.value(u"view");
             if (flag(attrs.value(u"rightToLeft")) || (!view.isEmpty() && view != u"normal"))
-                m_book.compatibility.insert(u"工作表视图设置"_s);
+                m_book.compatibility.insert(uiText(u"工作表视图设置"));
             while (m_xml.readNextStartElement()) {
                 if (m_xml.name() == u"pane") {
                     const auto attrs = m_xml.attributes();
@@ -313,7 +314,7 @@ private:
                         if (freeze.isValid())
                             m_sheet.freeze = freeze;
                     } else {
-                        m_book.compatibility.insert(u"拆分窗格"_s);
+                        m_book.compatibility.insert(uiText(u"拆分窗格"));
                     }
                 }
                 m_xml.skipCurrentElement();
@@ -325,7 +326,7 @@ private:
     {
         while (m_xml.readNextStartElement()) {
             if (m_xml.attributes().value(u"uri") != ManualVisibilityNs) {
-                m_book.compatibility.insert(u"扩展工作表设置"_s);
+                m_book.compatibility.insert(uiText(u"扩展工作表设置"));
                 m_xml.skipCurrentElement();
                 continue;
             }
@@ -354,7 +355,7 @@ private:
             const auto style = styleIndex(attrs.value(u"style"), m_book);
             const bool hidden = flag(attrs.value(u"hidden"));
             if (attrs.value(u"outlineLevel").toInt() || flag(attrs.value(u"collapsed")))
-                m_book.compatibility.insert(u"行列分组"_s);
+                m_book.compatibility.insert(uiText(u"行列分组"));
             for (int column = start - 1; column < last; ++column) {
                 if (width)
                     m_sheet.columnWidths.insert(column, width);
@@ -373,11 +374,11 @@ private:
             const auto merge = Range::parse(m_xml.attributes().value(u"ref"));
             if (merge.size() > 1) {
                 if (m_sheet.merges().size() >= 20'000) {
-                    m_xml.raiseError(u"工作表合并区域过多。"_s);
+                    m_xml.raiseError(uiText(u"工作表合并区域过多。"));
                     return;
                 }
                 if (!m_sheet.addMerge(merge)) {
-                    m_xml.raiseError(u"工作表包含相互重叠的合并区域。"_s);
+                    m_xml.raiseError(uiText(u"工作表包含相互重叠的合并区域。"));
                     return;
                 }
             }
@@ -396,7 +397,7 @@ private:
             const auto attrs = m_xml.attributes();
             const int row = attrs.hasAttribute(u"r") ? attrs.value(u"r").toInt() - 1 : previousRow + 1;
             if (row < 0 || row >= MaxRows) {
-                m_xml.raiseError(u"工作表包含越界行。"_s);
+                m_xml.raiseError(uiText(u"工作表包含越界行。"));
                 return;
             }
             previousRow = row;
@@ -409,7 +410,7 @@ private:
             if (style || (attrs.hasAttribute(u"s") && flag(attrs.value(u"customFormat"))))
                 m_sheet.rowStyles.insert(row, style);
             if (attrs.value(u"outlineLevel").toInt() || flag(attrs.value(u"collapsed")))
-                m_book.compatibility.insert(u"行列分组"_s);
+                m_book.compatibility.insert(uiText(u"行列分组"));
             int previousColumn = -1;
             while (m_xml.readNextStartElement()) {
                 if (m_xml.name() != u"c") {
@@ -419,7 +420,7 @@ private:
                 const auto ref = m_xml.attributes().value(u"r");
                 const auto address = ref.isEmpty() ? Address{row, previousColumn + 1} : Address::parse(ref);
                 if (!address.isValid() || address.row != row) {
-                    m_xml.raiseError(u"工作表包含无效的单元格地址。"_s);
+                    m_xml.raiseError(uiText(u"工作表包含无效的单元格地址。"));
                     return;
                 }
                 previousColumn = address.column;
@@ -437,7 +438,7 @@ private:
         QString text;
         std::optional<int> sharedFollower;
         if (attrs.hasAttribute(u"cm") || attrs.hasAttribute(u"vm"))
-            m_book.compatibility.insert(u"单元格扩展元数据"_s);
+            m_book.compatibility.insert(uiText(u"单元格扩展元数据"));
         while (m_xml.readNextStartElement()) {
             if (m_xml.name() == u"v") {
                 text = m_xml.readElementText();
@@ -456,7 +457,7 @@ private:
                     else
                         m_shared.insert(id, {cell.formula, address});
                 } else if (!kind.isEmpty() && kind != u"normal") {
-                    m_book.compatibility.insert(u"数组公式或模拟运算表"_s);
+                    m_book.compatibility.insert(uiText(u"数组公式或模拟运算表"));
                 }
             } else {
                 m_xml.skipCurrentElement();
@@ -514,14 +515,14 @@ void readDefinedNames(QXmlStreamReader &xml, Workbook &book, QList<SheetPart> &s
         const bool titles = name == u"_xlnm.Print_Titles";
         if (xml.name() != u"definedName" || (!titles && name != u"_xlnm.Print_Area")
             || !valid || scope < 0 || scope >= sheets.size()) {
-            book.compatibility.insert(AdvancedWorkbook);
+            book.compatibility.insert(uiText(AdvancedWorkbook));
             xml.skipCurrentElement();
             continue;
         }
         auto &sheet = sheets[scope];
         const auto formula = xml.readElementText(QXmlStreamReader::SkipChildElements);
         if (!readPrintRanges(formula, sheet.name, titles, sheet.print))
-            book.compatibility.insert(AdvancedPrinting);
+            book.compatibility.insert(uiText(AdvancedPrinting));
     }
 }
 
@@ -529,7 +530,7 @@ void readBookExtensions(QXmlStreamReader &xml, Workbook &book)
 {
     while (xml.readNextStartElement()) {
         if (xml.name() != u"ext" || xml.attributes().value(u"uri").compare(ChartTrackingUri, Qt::CaseInsensitive) != 0) {
-            book.compatibility.insert(AdvancedWorkbook);
+            book.compatibility.insert(uiText(AdvancedWorkbook));
             xml.skipCurrentElement();
             continue;
         }
@@ -547,10 +548,10 @@ void readBookExtensions(QXmlStreamReader &xml, Workbook &book)
             } else {
                 xml.skipCurrentElement();
             }
-            book.compatibility.insert(AdvancedWorkbook);
+            book.compatibility.insert(uiText(AdvancedWorkbook));
         }
         if (!known)
-            book.compatibility.insert(AdvancedWorkbook);
+            book.compatibility.insert(uiText(AdvancedWorkbook));
     }
 }
 
@@ -558,7 +559,7 @@ bool readBook(const QByteArray &bytes, Workbook &book, QList<SheetPart> &sheets,
 {
     QXmlStreamReader xml(bytes);
     if (!xml.readNextStartElement() || xml.name() != u"workbook") {
-        error = u"工作簿 XML 无效。"_s;
+        error = uiText(u"工作簿 XML 无效。");
         return false;
     }
     while (xml.readNextStartElement()) {
@@ -614,12 +615,12 @@ bool readBook(const QByteArray &bytes, Workbook &book, QList<SheetPart> &sheets,
                 book.protectedDocument |= flag(attrs.value(u"readOnlyRecommended"))
                     || attrs.hasAttribute(u"reservationPassword") || attrs.hasAttribute(u"hashValue");
             else if (name == u"pivotCaches")
-                book.compatibility.insert(AdvancedWorkbook);
+                book.compatibility.insert(uiText(AdvancedWorkbook));
             xml.skipCurrentElement();
         }
     }
     if (xml.hasError() || sheets.isEmpty()) {
-        error = u"工作簿没有可读取的工作表。"_s;
+        error = uiText(u"工作簿没有可读取的工作表。");
         return false;
     }
     return true;
@@ -1023,7 +1024,7 @@ bool readXlsx(const QString &path, Workbook &book, QString &error)
         return false;
     const auto main = partOfType(relationships(parts), u"officeDocument");
     if (main.isEmpty()) {
-        error = u"未找到 XLSX 工作簿部件。"_s;
+        error = uiText(u"未找到 XLSX 工作簿部件。");
         return false;
     }
     Workbook result;
@@ -1038,7 +1039,7 @@ bool readXlsx(const QString &path, Workbook &book, QString &error)
         WorkbookLink link;
         if (rel.type != u"externalLink" || !readWorkbookLink(parts.value(rel.part), parts.value(siblingRelationships(rel.part)),
                                                              result.filePath, link)) {
-            error = u"XLSX 工作簿链接部件损坏或缺失。"_s;
+            error = uiText(u"XLSX 工作簿链接部件损坏或缺失。");
             return false;
         }
         result.links.append(std::move(link));
@@ -1060,10 +1061,10 @@ bool readXlsx(const QString &path, Workbook &book, QString &error)
         const auto rel = rels.value(part.id);
         if (rel.type != u"worksheet") {
             if (rel.type == u"chartsheet" || rel.type == u"dialogsheet") {
-                result.compatibility.insert(u"独立图表或对话框工作表"_s);
+                result.compatibility.insert(uiText(u"独立图表或对话框工作表"));
                 continue;
             }
-            error = u"找不到工作表“%1”的数据。"_s.arg(part.name);
+            error = uiText(u"找不到工作表“%1”的数据。").arg(part.name);
             return false;
         }
         Sheet sheet(part.name);
@@ -1081,12 +1082,12 @@ bool readXlsx(const QString &path, Workbook &book, QString &error)
             StyledTable table;
             AutoFilter filter;
             if (!readTable(parts.value(relationship.part), table, filter))
-                result.compatibility.insert(u"高级表格设置"_s);
+                result.compatibility.insert(uiText(u"高级表格设置"));
             if (table.range.isValid() && !table.name.isEmpty()) {
                 sheet.tables.append(std::move(table));
                 if (filter.range.isValid()) {
                     if (tableFilter.range.isValid())
-                        result.compatibility.insert(u"同一工作表中的多个表格筛选"_s);
+                        result.compatibility.insert(uiText(u"同一工作表中的多个表格筛选"));
                     else
                         tableFilter = std::move(filter);
                 }
@@ -1103,7 +1104,7 @@ bool readXlsx(const QString &path, Workbook &book, QString &error)
             if (printer.type == u"printerSettings")
                 sheet.print.printerSettings = parts.value(printer.part);
             if (sheet.print.printerSettings.isEmpty())
-                result.compatibility.insert(AdvancedPrinting);
+                result.compatibility.insert(uiText(AdvancedPrinting));
         }
         if (!drawingId.isEmpty()) {
             const auto drawing = sheetRels.value(drawingId);
@@ -1114,20 +1115,20 @@ bool readXlsx(const QString &path, Workbook &book, QString &error)
             };
             if (drawing.type != u"drawing" || !readDrawings(parts.value(drawing.part),
                 [&](QString id) { return related(id, u"image"); }, [&](QString id) { return related(id, u"chart"); }, sheet, remainingPicturePixels))
-                result.compatibility.insert(u"图表、图片、批注、表格对象或控件"_s);
+                result.compatibility.insert(uiText(u"图表、图片、批注、表格对象或控件"));
         }
         if (!comments.isEmpty() && !readNotes(parts.value(comments), sheet))
-            result.compatibility.insert(u"无法读取的注释"_s);
+            result.compatibility.insert(uiText(u"无法读取的注释"));
         auto threads = partOfType(sheetRels, u"threadedComment");
         if (threads.isEmpty())
             threads = partOfType(sheetRels, u"threadedComments");
         if (!threads.isEmpty() && !readThreads(parts.value(threads), sheet))
-            result.compatibility.insert(u"部分线程批注"_s);
+            result.compatibility.insert(uiText(u"部分线程批注"));
         if (tableFilter.range.isValid()) {
             if (!sheet.filter.range.isValid())
                 sheet.filter = std::move(tableFilter);
             else
-                result.compatibility.insert(u"同一工作表中的多个筛选区域"_s);
+                result.compatibility.insert(uiText(u"同一工作表中的多个筛选区域"));
         }
         hasActiveFilters |= !sheet.filter.values.isEmpty();
         manualFiltered.append(std::move(manual));
@@ -1138,14 +1139,14 @@ bool readXlsx(const QString &path, Workbook &book, QString &error)
     for (auto part = parts.cbegin(); part != parts.cend(); ++part) {
         if (part.key().contains(u"vbaProject") || part.key().startsWith(u"_xmlsignatures/")
             || part.key().contains(u"connections") || part.key().contains(u"customXml/"))
-            result.compatibility.insert(u"宏、数字签名、连接或自定义数据"_s);
+            result.compatibility.insert(uiText(u"宏、数字签名、连接或自定义数据"));
     }
     if (result.sheets.isEmpty()) {
-        error = u"没有可显示的单元格工作表。"_s;
+        error = uiText(u"没有可显示的单元格工作表。");
         return false;
     }
     if (!result.ensureVisibleActiveSheet()) {
-        error = u"工作簿没有可见工作表。"_s;
+        error = uiText(u"工作簿没有可见工作表。");
         return false;
     }
     if (hasActiveFilters) {
@@ -1163,7 +1164,7 @@ bool readXlsx(const QString &path, Workbook &book, QString &error)
 bool writeXlsx(const QString &path, const Workbook &book, const FormulaResults &results, QString &error)
 {
     if (book.protectedDocument || book.sheets.isEmpty() || book.styles.isEmpty()) {
-        error = u"当前工作簿无法写入。"_s;
+        error = uiText(u"当前工作簿无法写入。");
         return false;
     }
     ZipPackage parts;
@@ -1241,7 +1242,7 @@ bool writeXlsx(const QString &path, const Workbook &book, const FormulaResults &
                 QBuffer buffer(&png);
                 buffer.open(QIODevice::WriteOnly);
                 if (!picture.image.save(&buffer, "PNG")) {
-                    error = u"无法保存图片“%1”。"_s.arg(picture.name);
+                    error = uiText(u"无法保存图片“%1”。").arg(picture.name);
                     return false;
                 }
                 media.append(part);

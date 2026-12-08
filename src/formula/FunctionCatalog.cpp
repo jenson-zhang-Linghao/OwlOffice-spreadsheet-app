@@ -1,6 +1,8 @@
 #include "formula/FunctionCatalog.h"
+#include "ui/UiLanguage.h"
 
 #include <algorithm>
+#include <array>
 
 namespace hump {
 namespace {
@@ -49,7 +51,17 @@ constexpr FunctionInfo Functions[] = {
 
 std::span<const FunctionInfo> functionCatalog()
 {
-    return Functions;
+    if (uiLanguage() == UiLanguage::SimplifiedChinese)
+        return Functions;
+    static const auto english = [] {
+        auto functions = std::to_array(Functions);
+        for (auto &function : functions) {
+            function.description = uiTextView(function.description);
+            function.parameters = uiTextView(function.parameters);
+        }
+        return functions;
+    }();
+    return english;
 }
 
 const FunctionInfo *functionInfo(QStringView name)
@@ -64,13 +76,13 @@ const FunctionInfo *functionInfo(QStringView name)
 QStringView functionCategoryName(FunctionCategory category)
 {
     switch (category) {
-    case Category::Finance: return u"财务";
-    case Category::Logic: return u"逻辑";
-    case Category::Text: return u"文本";
-    case Category::Date: return u"日期和时间";
-    case Category::Lookup: return u"查找和引用";
-    case Category::Math: return u"数学和三角函数";
-    case Category::Statistics: return u"统计";
+    case Category::Finance: return uiTextView(u"财务");
+    case Category::Logic: return uiTextView(u"逻辑");
+    case Category::Text: return uiTextView(u"文本");
+    case Category::Date: return uiTextView(u"日期和时间");
+    case Category::Lookup: return uiTextView(u"查找和引用");
+    case Category::Math: return uiTextView(u"数学和三角函数");
+    case Category::Statistics: return uiTextView(u"统计");
     }
     return {};
 }

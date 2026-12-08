@@ -1,4 +1,5 @@
 #include "editor/FormulaAssist.h"
+#include "ui/UiLanguage.h"
 
 #include <QFrame>
 #include <QKeyEvent>
@@ -34,7 +35,7 @@ FormulaAssist::FormulaAssist(QWidget &surface)
     m_signature->setWordWrap(true);
     layout->addWidget(m_signature);
     m_list->setObjectName(u"formulaSuggestions"_s);
-    m_list->setAccessibleName(u"函数建议"_s);
+    m_list->setAccessibleName(uiText(u"函数建议"));
     m_list->setFocusPolicy(Qt::NoFocus);
     m_list->verticalScrollBar()->setFocusPolicy(Qt::NoFocus);
     m_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);

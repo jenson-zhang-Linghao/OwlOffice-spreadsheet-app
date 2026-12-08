@@ -1,4 +1,5 @@
 #include "ui/ribbon/ColorMenus.h"
+#include "ui/UiLanguage.h"
 #include "ui/ribbon/RibbonWidgets.h"
 
 #include <QApplication>
@@ -103,36 +104,36 @@ public:
         menu.addAction(action);
         menu.installEventFilter(this);
 
-        auto *theme = section(layout, u"主题颜色"_s);
+        auto *theme = section(layout, uiText(u"主题颜色"));
         for (size_t row = 0; row < std::size(AccentTints); ++row) {
             for (int column = 0; column < Columns; ++column) {
                 const auto amount = column == 0 ? WhiteTints[row] : column == 1 ? BlackTints[row] : AccentTints[row];
                 addSwatch(theme, tint(ThemeColors[column], amount));
             }
         }
-        auto *standard = section(layout, u"标准色"_s);
+        auto *standard = section(layout, uiText(u"标准色"));
         for (const auto &[name, rgb] : StandardColors)
-            addSwatch(standard, QColor::fromRgb(rgb), name);
+            addSwatch(standard, QColor::fromRgb(rgb), uiTextView(name));
         m_fixedCount = int(m_tiles.size());
 
         m_recent = new QWidget(this);
         auto *recentLayout = new QVBoxLayout(m_recent);
         recentLayout->setContentsMargins(0, 2, 0, 0);
         recentLayout->setSpacing(4);
-        m_recentGrid = section(recentLayout, u"最近使用"_s);
+        m_recentGrid = section(recentLayout, uiText(u"最近使用"));
         layout->addWidget(m_recent);
         m_recent->hide();
 
         connect(&menu, &QMenu::aboutToShow, this, [this] { refresh(); });
         menu.addSeparator();
-        menu.addAction(u"更多颜色…"_s, this, [this] {
+        menu.addAction(uiText(u"更多颜色…"), this, [this] {
             const auto active = m_current();
             auto *owner = m_menu.parentWidget();
             while (auto *popup = qobject_cast<QMenu *>(owner))
                 owner = popup->parentWidget();
             closeMenuChain(m_menu);
             const auto color = QColorDialog::getColor(active.isValid() ? active : QColor(Qt::black),
-                                                       owner ? owner->window() : nullptr, u"更多颜色"_s);
+                                                       owner ? owner->window() : nullptr, uiText(u"更多颜色"));
             if (!color.isValid())
                 return;
             remember(color);

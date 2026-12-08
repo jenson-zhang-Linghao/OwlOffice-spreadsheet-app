@@ -1,4 +1,5 @@
 #include "ui/ribbon/Ribbon.h"
+#include "ui/UiLanguage.h"
 #include "editor/SpreadsheetEditor.h"
 #include "model/ChartData.h"
 #include "ui/ribbon/RibbonWidgets.h"
@@ -87,12 +88,12 @@ QIcon chartIcon(ChartKind kind)
 
 void Ribbon::buildChartGroup(QHBoxLayout *page)
 {
-    auto *groupTools = row(group(page, u"图表"_s, false));
-    auto *insert = tool(groupTools, u"图表"_s, u"根据选区创建图表"_s,
+    auto *groupTools = row(group(page, uiText(u"图表"), false));
+    auto *insert = tool(groupTools, uiText(u"图表"), uiText(u"根据选区创建图表"),
         [this] { m_editor.insertChart(); }, false, chartIcon(ChartKind::Column), Button::Large);
     m_editControls.append(insert);
     auto *options = menu(insert, true);
-    options->addAction(chartIcon(ChartKind::Column), u"推荐的图表…"_s, this, [this] { m_editor.insertChart(); });
+    options->addAction(chartIcon(ChartKind::Column), uiText(u"推荐的图表…"), this, [this] { m_editor.insertChart(); });
     options->addSeparator();
     for (const auto kind : ChartKinds) {
         options->addAction(chartIcon(kind), chartKindName(kind).toString(), this,
@@ -101,44 +102,44 @@ void Ribbon::buildChartGroup(QHBoxLayout *page)
     auto *commands = new QVBoxLayout;
     commands->setSpacing(2);
     groupTools->addLayout(commands);
-    m_chartControls.append(tool(commands, u"编辑图表"_s, u"编辑所选图表"_s,
+    m_chartControls.append(tool(commands, uiText(u"编辑图表"), uiText(u"编辑所选图表"),
         [this] { m_editor.editChart(); }, false, u"cellFormat"));
-    m_chartControls.append(tool(commands, u"删除图表"_s, u"删除所选图表"_s,
+    m_chartControls.append(tool(commands, uiText(u"删除图表"), uiText(u"删除所选图表"),
         [this] { m_editor.deleteChart(); }, false, u"deleteCells"));
 }
 
 void Ribbon::buildData(QHBoxLayout *page)
 {
-    auto *sort = group(page, u"排序和筛选"_s, false);
+    auto *sort = group(page, uiText(u"排序和筛选"), false);
     auto *order = row(sort);
-    m_editControls.append(tool(order, u"升序"_s, u"升序排序数据"_s,
+    m_editControls.append(tool(order, uiText(u"升序"), uiText(u"升序排序数据"),
         [this] { m_editor.sortSelection(false); }, false, sortIcon(false), Button::Text));
-    m_editControls.append(tool(order, u"降序"_s, u"降序排序数据"_s,
+    m_editControls.append(tool(order, uiText(u"降序"), uiText(u"降序排序数据"),
         [this] { m_editor.sortSelection(true); }, false, sortIcon(true), Button::Text));
-    m_editControls.append(tool(order, u"自定义排序"_s, u"按指定列和次序排序"_s,
+    m_editControls.append(tool(order, uiText(u"自定义排序"), uiText(u"按指定列和次序排序"),
         [this] { m_editor.sortDialog(); }, false, u"cellFormat"));
     auto *filters = row(sort);
-    m_editControls.append(tool(filters, u"筛选"_s, u"开启或关闭自动筛选"_s,
+    m_editControls.append(tool(filters, uiText(u"筛选"), uiText(u"开启或关闭自动筛选"),
         [this] { m_editor.filterSelection(); }, false, u"filter"));
-    m_editControls.append(tool(filters, u"清除筛选条件"_s, u"显示所有筛选结果"_s,
+    m_editControls.append(tool(filters, uiText(u"清除筛选条件"), uiText(u"显示所有筛选结果"),
         [this] { m_editor.clearFilter(); }, false, u"clear"));
-    m_editControls.append(tool(filters, u"重新应用"_s, u"重新计算并应用筛选"_s,
+    m_editControls.append(tool(filters, uiText(u"重新应用"), uiText(u"重新计算并应用筛选"),
         [this] { m_editor.recalculate(); }, false, tintedIcon(u"redo", DataIconColor), Button::Text));
 
-    auto *cleanup = group(page, u"数据工具"_s, false);
-    auto *duplicates = tool(cleanup, u"删除重复项"_s, u"根据选中的比较列删除重复行"_s,
+    auto *cleanup = group(page, uiText(u"数据工具"), false);
+    auto *duplicates = tool(cleanup, uiText(u"删除重复项"), uiText(u"根据选中的比较列删除重复行"),
         [this] { m_editor.removeDuplicates(); }, false, u"deleteCells");
     duplicates->setMinimumWidth(qMax(112, duplicates->minimumWidth()));
     m_editControls.append(duplicates);
-    m_editControls.append(tool(cleanup, u"清理空格"_s, u"清理选区中多余的文本空格"_s,
+    m_editControls.append(tool(cleanup, uiText(u"清理空格"), uiText(u"清理选区中多余的文本空格"),
         [this] { m_editor.trimSelection(); }, false, u"clear"));
 
     buildChartGroup(page);
 
-    auto *links = row(group(page, u"工作簿链接"_s, false));
-    m_editControls.append(tool(links, u"插入工作簿引用"_s, u"从其他工作簿选择单元格或区域"_s,
+    auto *links = row(group(page, uiText(u"工作簿链接"), false));
+    m_editControls.append(tool(links, uiText(u"插入工作簿引用"), uiText(u"从其他工作簿选择单元格或区域"),
         [this] { m_editor.insertWorkbookReference(); }, false, tintedIcon(u"fileOpen", DataIconColor), Button::Large));
-    tool(links, u"工作簿链接"_s, u"刷新、更改或断开工作簿链接"_s,
+    tool(links, uiText(u"工作簿链接"), uiText(u"刷新、更改或断开工作簿链接"),
         [this] { m_editor.manageWorkbookLinks(); }, false, u"recentFiles", Button::Large);
 }
 

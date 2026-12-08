@@ -1,4 +1,5 @@
 #include "editor/SpreadsheetEditor.h"
+#include "ui/UiLanguage.h"
 #include "editor/SheetView.h"
 #include "model/HomeFormats.h"
 #include "ui/ribbon/RibbonWidgets.h"
@@ -76,15 +77,15 @@ void SpreadsheetEditor::addClipboardMenuActions(QMenu &menu, bool canCopy, bool 
     const bool writable = !m_book.protectedDocument;
     const bool pasteEnabled = writable && canPaste && clipboard && clipboard->hasText();
     const bool internal = pasteEnabled && hasClipboardRange();
-    command(menu, u"剪切", u"cut", writable && canCopy, [this] { copy(true); }, QKeySequence::Cut);
-    command(menu, u"复制", u"copy", canCopy, [this] { copy(); }, QKeySequence::Copy);
-    command(menu, u"粘贴", u"paste", pasteEnabled, [this] { paste(); }, QKeySequence::Paste);
-    auto &special = submenu(menu, u"选择性粘贴", u"paste", pasteEnabled);
-    command(special, u"粘贴值", {}, pasteEnabled, [this] { pasteSpecial(PasteMode::Values); });
-    command(special, u"粘贴公式", u"sigma", internal, [this] { pasteSpecial(PasteMode::Formulas); });
-    command(special, u"粘贴格式", u"formatPainter", internal, [this] { pasteSpecial(PasteMode::Format); });
-    command(special, u"转置粘贴", {}, pasteEnabled, [this] { pasteSpecial(PasteMode::Transpose); });
-    command(special, u"纯文本", {}, pasteEnabled, [this] { pasteSpecial(PasteMode::Text); });
+    command(menu, uiTextView(u"剪切"), u"cut", writable && canCopy, [this] { copy(true); }, QKeySequence::Cut);
+    command(menu, uiTextView(u"复制"), u"copy", canCopy, [this] { copy(); }, QKeySequence::Copy);
+    command(menu, uiTextView(u"粘贴"), u"paste", pasteEnabled, [this] { paste(); }, QKeySequence::Paste);
+    auto &special = submenu(menu, uiTextView(u"选择性粘贴"), u"paste", pasteEnabled);
+    command(special, uiTextView(u"粘贴值"), {}, pasteEnabled, [this] { pasteSpecial(PasteMode::Values); });
+    command(special, uiTextView(u"粘贴公式"), u"sigma", internal, [this] { pasteSpecial(PasteMode::Formulas); });
+    command(special, uiTextView(u"粘贴格式"), u"formatPainter", internal, [this] { pasteSpecial(PasteMode::Format); });
+    command(special, uiTextView(u"转置粘贴"), {}, pasteEnabled, [this] { pasteSpecial(PasteMode::Transpose); });
+    command(special, uiTextView(u"纯文本"), {}, pasteEnabled, [this] { pasteSpecial(PasteMode::Text); });
 }
 
 void SpreadsheetEditor::showGridMenu(const QPoint &position)
@@ -93,8 +94,8 @@ void SpreadsheetEditor::showGridMenu(const QPoint &position)
     if (hasSelectedChart()) {
         QMenu menu(this);
         styleContextMenu(menu, u"chartContextMenu"_s);
-        command(menu, u"编辑图表", u"cellFormat", writable, [this] { editChart(); }, QKeySequence(Qt::Key_F2));
-        command(menu, u"删除图表", u"deleteCells", writable, [this] { deleteChart(); }, QKeySequence(Qt::Key_Delete));
+        command(menu, uiTextView(u"编辑图表"), u"cellFormat", writable, [this] { editChart(); }, QKeySequence(Qt::Key_F2));
+        command(menu, uiTextView(u"删除图表"), u"deleteCells", writable, [this] { deleteChart(); }, QKeySequence(Qt::Key_Delete));
         menu.exec(position);
         return;
     }
@@ -124,45 +125,45 @@ void SpreadsheetEditor::showGridMenu(const QPoint &position)
     styleContextMenu(menu, u"cellContextMenu"_s);
     addClipboardMenuActions(menu, area.isValid() && area.size() <= EditLimit, area.isValid());
     menu.addSeparator();
-    auto &insert = submenu(menu, u"插入", u"insertCells", changeRows || changeColumns);
-    command(insert, u"整行", u"insertCells", changeRows, [this] { changeAxis(true, true); });
-    command(insert, u"整列", u"insertCells", changeColumns, [this] { changeAxis(false, true); });
+    auto &insert = submenu(menu, uiTextView(u"插入"), u"insertCells", changeRows || changeColumns);
+    command(insert, uiTextView(u"整行"), u"insertCells", changeRows, [this] { changeAxis(true, true); });
+    command(insert, uiTextView(u"整列"), u"insertCells", changeColumns, [this] { changeAxis(false, true); });
     const bool append = area.isValid() && qint64(area.last.row) + 1 + (area.last.row - area.first.row + 1) <= MaxRows
         && changeRows;
-    command(insert, u"在下方追加行", u"appendRow", append, [this] { appendRows(); });
-    auto &remove = submenu(menu, u"删除", u"deleteCells", changeRows || changeColumns);
-    command(remove, u"整行", u"deleteCells", changeRows, [this] { changeAxis(true, false); });
-    command(remove, u"整列", u"deleteCells", changeColumns, [this] { changeAxis(false, false); });
-    auto &clearMenu = submenu(menu, u"清除", u"clear", writable && count > 0);
-    command(clearMenu, u"清除内容", u"clear", writable && count > 0,
+    command(insert, uiTextView(u"在下方追加行"), u"appendRow", append, [this] { appendRows(); });
+    auto &remove = submenu(menu, uiTextView(u"删除"), u"deleteCells", changeRows || changeColumns);
+    command(remove, uiTextView(u"整行"), u"deleteCells", changeRows, [this] { changeAxis(true, false); });
+    command(remove, uiTextView(u"整列"), u"deleteCells", changeColumns, [this] { changeAxis(false, false); });
+    auto &clearMenu = submenu(menu, uiTextView(u"清除"), u"clear", writable && count > 0);
+    command(clearMenu, uiTextView(u"清除内容"), u"clear", writable && count > 0,
             [this] { clearContents(); }, QKeySequence(Qt::Key_Delete));
-    command(clearMenu, u"清除格式", {}, writable && count > 0, [this] { clear(ClearMode::Formats); });
-    command(clearMenu, u"清除批注和注释", u"deleteComment", writable && count > 0, [this] { clear(ClearMode::Notes); });
-    command(clearMenu, u"清除全部", {}, writable && count > 0, [this] { clear(ClearMode::All); });
+    command(clearMenu, uiTextView(u"清除格式"), {}, writable && count > 0, [this] { clear(ClearMode::Formats); });
+    command(clearMenu, uiTextView(u"清除批注和注释"), u"deleteComment", writable && count > 0, [this] { clear(ClearMode::Notes); });
+    command(clearMenu, uiTextView(u"清除全部"), {}, writable && count > 0, [this] { clear(ClearMode::All); });
     menu.addSeparator();
-    auto &sortingMenu = submenu(menu, u"排序", u"sortFilter", canSort);
-    command(sortingMenu, u"升序", {}, canSort, [this] { sortSelection(false); });
-    command(sortingMenu, u"降序", {}, canSort, [this] { sortSelection(true); });
-    auto &filterMenu = submenu(menu, u"筛选", u"filter", writable && (filter.isValid() || canStartFilter));
+    auto &sortingMenu = submenu(menu, uiTextView(u"排序"), u"sortFilter", canSort);
+    command(sortingMenu, uiTextView(u"升序"), {}, canSort, [this] { sortSelection(false); });
+    command(sortingMenu, uiTextView(u"降序"), {}, canSort, [this] { sortSelection(true); });
+    auto &filterMenu = submenu(menu, uiTextView(u"筛选"), u"filter", writable && (filter.isValid() || canStartFilter));
     if (filter.isValid()) {
-        command(filterMenu, u"打开该列筛选菜单…", {}, writable && filteredColumn,
+        command(filterMenu, uiTextView(u"打开该列筛选菜单…"), {}, writable && filteredColumn,
                 [this, active] { filterColumn(active.column); });
-        command(filterMenu, u"清除筛选条件", {}, writable && !sheet().filter.values.isEmpty(), [this] { clearFilter(); });
-        command(filterMenu, u"关闭自动筛选", {}, writable, [this] { removeFilter(); });
+        command(filterMenu, uiTextView(u"清除筛选条件"), {}, writable && !sheet().filter.values.isEmpty(), [this] { clearFilter(); });
+        command(filterMenu, uiTextView(u"关闭自动筛选"), {}, writable, [this] { removeFilter(); });
     } else {
-        command(filterMenu, u"开启自动筛选…", {}, canStartFilter, [this] { filterSelection(); });
+        command(filterMenu, uiTextView(u"开启自动筛选…"), {}, canStartFilter, [this] { filterSelection(); });
     }
-    command(menu, u"向下填充", u"fillDown", canFormat && area.isValid() && area.last.row > area.first.row && !merged,
+    command(menu, uiTextView(u"向下填充"), u"fillDown", canFormat && area.isValid() && area.last.row > area.first.row && !merged,
             [this] { fillDown(); }, QKeySequence(Qt::CTRL | Qt::Key_D));
-    command(menu, u"查找…", u"find", true, [this] { findReplace(false); }, QKeySequence::Find);
+    command(menu, uiTextView(u"查找…"), u"find", true, [this] { findReplace(false); }, QKeySequence::Find);
     menu.addSeparator();
-    command(menu, u"设置单元格格式…", u"cellFormat", canFormat, [this] { formatCellsDialog(); });
-    command(menu, u"编辑单元格", {}, writable && active.isValid(),
+    command(menu, uiTextView(u"设置单元格格式…"), u"cellFormat", canFormat, [this] { formatCellsDialog(); });
+    command(menu, uiTextView(u"编辑单元格"), {}, writable && active.isValid(),
             [this] { QTimer::singleShot(0, m_view, &SheetView::editCurrentCell); }, QKeySequence(Qt::Key_F2));
     const bool note = active.isValid() && !sheet().cell(active).note.isEmpty();
-    command(menu, note ? u"编辑注释…" : u"新建注释…", {}, writable && active.isValid(), [this] { editNote(); });
-    command(menu, u"合并单元格", u"merge", canMerge, [this] { mergeSelection(); });
-    command(menu, u"取消合并单元格", {}, writable && merged, [this] { unmergeSelection(); });
+    command(menu, note ? uiTextView(u"编辑注释…") : uiTextView(u"新建注释…"), {}, writable && active.isValid(), [this] { editNote(); });
+    command(menu, uiTextView(u"合并单元格"), u"merge", canMerge, [this] { mergeSelection(); });
+    command(menu, uiTextView(u"取消合并单元格"), {}, writable && merged, [this] { unmergeSelection(); });
     menu.exec(position);
 }
 
@@ -216,15 +217,15 @@ void SpreadsheetEditor::showHeaderMenu(Qt::Orientation orientation, const QPoint
     styleContextMenu(menu, rows ? u"rowContextMenu"_s : u"columnContextMenu"_s);
     addClipboardMenuActions(menu, area.isValid() && area.size() <= EditLimit, area.isValid());
     menu.addSeparator();
-    command(menu, rows ? u"插入行" : u"插入列", u"insertCells", structure, [this, rows] { changeAxis(rows, true); });
-    command(menu, rows ? u"删除行" : u"删除列", u"deleteCells", structure, [this, rows] { changeAxis(rows, false); });
-    command(menu, u"清除内容", u"clear", writable && cells > 0, [this] { clearContents(); }, QKeySequence(Qt::Key_Delete));
+    command(menu, rows ? uiTextView(u"插入行") : uiTextView(u"插入列"), u"insertCells", structure, [this, rows] { changeAxis(rows, true); });
+    command(menu, rows ? uiTextView(u"删除行") : uiTextView(u"删除列"), u"deleteCells", structure, [this, rows] { changeAxis(rows, false); });
+    command(menu, uiTextView(u"清除内容"), u"clear", writable && cells > 0, [this] { clearContents(); }, QKeySequence(Qt::Key_Delete));
     menu.addSeparator();
-    command(menu, rows ? u"行高…" : u"列宽…", u"cellFormat", canResize, [this, rows] { dimensionSize(rows, false); });
-    command(menu, rows ? u"自动调整行高" : u"自动调整列宽", {}, canResize, [this, rows] { dimensionSize(rows, true); });
-    command(menu, rows ? u"隐藏行" : u"隐藏列", {}, canHide, [this, rows] { hideAxis(rows, true); });
-    command(menu, rows ? u"取消隐藏行" : u"取消隐藏列", {}, canUnhide, [this, rows] { hideAxis(rows, false); });
-    command(menu, u"设置单元格格式…", u"cellFormat", writable && cells > 0 && cells <= EditLimit,
+    command(menu, rows ? uiTextView(u"行高…") : uiTextView(u"列宽…"), u"cellFormat", canResize, [this, rows] { dimensionSize(rows, false); });
+    command(menu, rows ? uiTextView(u"自动调整行高") : uiTextView(u"自动调整列宽"), {}, canResize, [this, rows] { dimensionSize(rows, true); });
+    command(menu, rows ? uiTextView(u"隐藏行") : uiTextView(u"隐藏列"), {}, canHide, [this, rows] { hideAxis(rows, true); });
+    command(menu, rows ? uiTextView(u"取消隐藏行") : uiTextView(u"取消隐藏列"), {}, canUnhide, [this, rows] { hideAxis(rows, false); });
+    command(menu, uiTextView(u"设置单元格格式…"), u"cellFormat", writable && cells > 0 && cells <= EditLimit,
             [this] { formatCellsDialog(); });
     menu.exec(position);
 }
@@ -269,15 +270,15 @@ void SpreadsheetEditor::showSheetMenu(const QPoint &position)
     QMenu menu(this);
     styleContextMenu(menu, u"sheetTabContextMenu"_s);
     menu.addAction(sheet().name)->setEnabled(false);
-    command(menu, u"新增工作表", u"fileNew", writable, [this] { addSheet(); });
-    command(menu, u"重命名…", {}, writable, [this] { renameSheet(); }, QKeySequence(Qt::Key_F2));
+    command(menu, uiTextView(u"新增工作表"), u"fileNew", writable, [this] { addSheet(); });
+    command(menu, uiTextView(u"重命名…"), {}, writable, [this] { renameSheet(); }, QKeySequence(Qt::Key_F2));
     menu.addSeparator();
-    command(menu, u"向左移动", u"indentLess", writable && tab > 0, [this] { moveSheet(-1); });
-    command(menu, u"向右移动", u"indentMore", writable && tab < m_tabs->count() - 1, [this] { moveSheet(1); });
-    command(menu, u"隐藏工作表", {}, writable && otherVisible, [this] { hideSheet(); });
-    command(menu, u"取消隐藏工作表…", {}, writable && hidden, [this] { unhideSheet(); });
+    command(menu, uiTextView(u"向左移动"), u"indentLess", writable && tab > 0, [this] { moveSheet(-1); });
+    command(menu, uiTextView(u"向右移动"), u"indentMore", writable && tab < m_tabs->count() - 1, [this] { moveSheet(1); });
+    command(menu, uiTextView(u"隐藏工作表"), {}, writable && otherVisible, [this] { hideSheet(); });
+    command(menu, uiTextView(u"取消隐藏工作表…"), {}, writable && hidden, [this] { unhideSheet(); });
     menu.addSeparator();
-    command(menu, u"删除工作表", u"deleteCells", writable && otherVisible, [this] { deleteSheet(); });
+    command(menu, uiTextView(u"删除工作表"), u"deleteCells", writable && otherVisible, [this] { deleteSheet(); });
     menu.exec(m_tabs->mapToGlobal(position));
 }
 

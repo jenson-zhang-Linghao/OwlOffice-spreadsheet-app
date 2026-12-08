@@ -41,4 +41,5 @@ private slots:
     void saveOpenedWorkbook();
     void namedStylesRoundTrip();
     void sheetTabLabels();
+    void bilingualInterface();
 };

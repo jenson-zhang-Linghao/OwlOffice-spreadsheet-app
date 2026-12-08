@@ -1,4 +1,5 @@
 #include "io/xlsx/XlsxHome.h"
+#include "ui/UiLanguage.h"
 #include "io/xlsx/XlsxStyles.h"
 
 #include <QRegularExpression>
@@ -596,7 +597,7 @@ QByteArray writePeople(const Workbook &book)
     for (const auto &identity : ordered) {
         xml.writeEmptyElement(u"person"_s);
         xml.writeAttribute(u"id"_s, identity);
-        xml.writeAttribute(u"displayName"_s, u"未知作者");
+        xml.writeAttribute(u"displayName"_s, uiTextView(u"未知作者"));
     }
     xml.writeEndDocument();
     return bytes;

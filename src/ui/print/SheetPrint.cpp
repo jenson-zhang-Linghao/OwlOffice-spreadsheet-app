@@ -1,4 +1,5 @@
 #include "ui/print/SheetPrint.h"
+#include "ui/UiLanguage.h"
 #include "model/NumberFormat.h"
 
 #include <QFont>
@@ -100,7 +101,7 @@ bool previewSheetPrint(const Workbook &book, const FormulaResults &results, Rang
     QPrinter printer(QPrinter::HighResolution);
     printer.setDocName(sheet.name);
     QPrintPreviewDialog dialog(&printer, parent);
-    dialog.setWindowTitle(u"打印预览 · %1"_s.arg(sheet.name));
+    dialog.setWindowTitle(uiText(u"打印预览 · %1").arg(sheet.name));
     QObject::connect(&dialog, &QPrintPreviewDialog::paintRequested, &document, [&document](QPrinter *device) {
         document.print(device);
     });

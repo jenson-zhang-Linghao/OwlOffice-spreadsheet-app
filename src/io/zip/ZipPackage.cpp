@@ -1,4 +1,5 @@
 #include "io/zip/ZipPackage.h"
+#include "ui/UiLanguage.h"
 #include "io/zip/ArchiveApi.h"
 
 #include <QFile>
@@ -35,23 +36,23 @@ bool readZip(const QString &path, ZipPackage &parts, QString &error)
         return false;
     }
     if (file.size() > MaxPackageBytes) {
-        error = u"工作簿文件超过 256 MB。"_s;
+        error = uiText(u"工作簿文件超过 256 MB。");
         return false;
     }
     const auto bytes = file.read(MaxPackageBytes + 1);
     if (file.error() != QFileDevice::NoError || bytes.size() > MaxPackageBytes) {
-        error = u"无法完整读取工作簿。"_s;
+        error = uiText(u"无法完整读取工作簿。");
         return false;
     }
 
     std::unique_ptr<archive, decltype(&archive_read_free)> reader(archive_read_new(), archive_read_free);
     if (!reader) {
-        error = u"无法初始化 ZIP 读取器。"_s;
+        error = uiText(u"无法初始化 ZIP 读取器。");
         return false;
     }
     archive_read_support_format_zip(reader.get());
     if (archive_read_open_memory(reader.get(), bytes.constData(), bytes.size()) != ARCHIVE_OK) {
-        error = archiveError(reader.get(), u"无法读取 XLSX 压缩包。"_s);
+        error = archiveError(reader.get(), uiText(u"无法读取 XLSX 压缩包。"));
         return false;
     }
 
@@ -62,7 +63,7 @@ bool readZip(const QString &path, ZipPackage &parts, QString &error)
     int status = 0;
     while ((status = archive_read_next_header(reader.get(), &entry)) == ARCHIVE_OK) {
         if (++entries > 10'000) {
-            error = u"工作簿内的 ZIP 条目过多。"_s;
+            error = uiText(u"工作簿内的 ZIP 条目过多。");
             return false;
         }
         if (archive_entry_filetype(entry) == S_IFDIR)
@@ -72,7 +73,7 @@ bool readZip(const QString &path, ZipPackage &parts, QString &error)
             name = archive_entry_pathname(entry);
         const auto key = QString::fromUtf8(name);
         if (archive_entry_filetype(entry) != S_IFREG || key.isEmpty() || result.contains(key)) {
-            error = u"工作簿压缩包包含无效或重复的文件条目。"_s;
+            error = uiText(u"工作簿压缩包包含无效或重复的文件条目。");
             return false;
         }
 
@@ -83,12 +84,12 @@ bool readZip(const QString &path, ZipPackage &parts, QString &error)
             if (count == 0)
                 break;
             if (count < 0) {
-                error = archiveError(reader.get(), u"工作簿条目解压失败。"_s);
+                error = archiveError(reader.get(), uiText(u"工作簿条目解压失败。"));
                 return false;
             }
             extracted += count;
             if (extracted > MaxPackageBytes) {
-                error = u"工作簿解压后超过 256 MB。"_s;
+                error = uiText(u"工作簿解压后超过 256 MB。");
                 return false;
             }
             data.append(buffer, count);
@@ -96,7 +97,7 @@ bool readZip(const QString &path, ZipPackage &parts, QString &error)
         result.insert(key, std::move(data));
     }
     if (status != ARCHIVE_EOF) {
-        error = archiveError(reader.get(), u"工作簿压缩包不完整。"_s);
+        error = archiveError(reader.get(), uiText(u"工作簿压缩包不完整。"));
         return false;
     }
     parts = std::move(result);
@@ -112,19 +113,19 @@ bool writeZip(const QString &path, const ZipPackage &parts, QString &error)
     }
     std::unique_ptr<archive, decltype(&archive_write_free)> writer(archive_write_new(), archive_write_free);
     if (!writer) {
-        error = u"无法初始化 ZIP 写入器。"_s;
+        error = uiText(u"无法初始化 ZIP 写入器。");
         return false;
     }
     if (archive_write_set_format_zip(writer.get()) != ARCHIVE_OK
         || archive_write_set_bytes_in_last_block(writer.get(), 1) != ARCHIVE_OK
         || archive_write_open(writer.get(), &file, nullptr, writeToDevice, nullptr) != ARCHIVE_OK) {
-        error = archiveError(writer.get(), u"无法创建 XLSX 压缩包。"_s);
+        error = archiveError(writer.get(), uiText(u"无法创建 XLSX 压缩包。"));
         return false;
     }
     for (auto it = parts.cbegin(); it != parts.cend(); ++it) {
         std::unique_ptr<archive_entry, decltype(&archive_entry_free)> entry(archive_entry_new(), archive_entry_free);
         if (!entry) {
-            error = u"无法创建 XLSX 压缩包条目。"_s;
+            error = uiText(u"无法创建 XLSX 压缩包条目。");
             return false;
         }
         archive_entry_set_pathname_utf8(entry.get(), it.key().toUtf8().constData());
@@ -132,12 +133,12 @@ bool writeZip(const QString &path, const ZipPackage &parts, QString &error)
         archive_entry_set_size(entry.get(), it.value().size());
         if (archive_write_header(writer.get(), entry.get()) != ARCHIVE_OK
             || archive_write_data(writer.get(), it.value().constData(), it.value().size()) != it.value().size()) {
-            error = archiveError(writer.get(), u"写入 XLSX 条目失败。"_s);
+            error = archiveError(writer.get(), uiText(u"写入 XLSX 条目失败。"));
             return false;
         }
     }
     if (archive_write_close(writer.get()) != ARCHIVE_OK) {
-        error = archiveError(writer.get(), u"无法完成 XLSX 压缩包。"_s);
+        error = archiveError(writer.get(), uiText(u"无法完成 XLSX 压缩包。"));
         return false;
     }
     if (!file.commit()) {

@@ -1,4 +1,5 @@
 #include "model/ChartData.h"
+#include "ui/UiLanguage.h"
 #include "model/NumberFormat.h"
 
 #include <QRegularExpression>
@@ -54,14 +55,14 @@ Value numeric(Value value)
 QStringView chartKindName(ChartKind kind)
 {
     switch (kind) {
-    case ChartKind::Column: return u"柱形图";
-    case ChartKind::Bar: return u"条形图";
-    case ChartKind::Line: return u"折线图";
-    case ChartKind::Area: return u"面积图";
-    case ChartKind::Pie: return u"饼图";
-    case ChartKind::Doughnut: return u"圆环图";
-    case ChartKind::Scatter: return u"散点图";
-    case ChartKind::Radar: return u"雷达图";
+    case ChartKind::Column: return uiTextView(u"柱形图");
+    case ChartKind::Bar: return uiTextView(u"条形图");
+    case ChartKind::Line: return uiTextView(u"折线图");
+    case ChartKind::Area: return uiTextView(u"面积图");
+    case ChartKind::Pie: return uiTextView(u"饼图");
+    case ChartKind::Doughnut: return uiTextView(u"圆环图");
+    case ChartKind::Scatter: return uiTextView(u"散点图");
+    case ChartKind::Radar: return uiTextView(u"雷达图");
     }
     return {};
 }
@@ -155,7 +156,7 @@ ChartData resolveChartData(const Workbook &book, const FormulaResults &results, 
         if (series.values.isEmpty())
             continue;
         const auto title = cells(binding.title, {}, true).value(0).display();
-        series.name = !title.isEmpty() ? title : !binding.name.isEmpty() ? binding.name : u"系列 %1"_s.arg(data.size() + 1);
+        series.name = !title.isEmpty() ? title : !binding.name.isEmpty() ? binding.name : uiText(u"系列 %1").arg(data.size() + 1);
         series.categories = cells(binding.categories, binding.categoryCache, false);
         const auto labels = cells(binding.categories, binding.categoryCache, true);
         for (int i = 0; i < series.values.size(); ++i) {

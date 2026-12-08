@@ -1,4 +1,5 @@
 #include "editor/SpreadsheetEditor.h"
+#include "ui/UiLanguage.h"
 #include "editor/ChartPainter.h"
 #include "editor/SheetView.h"
 #include "model/HomeFormats.h"
@@ -24,7 +25,7 @@ class ChartPreview final : public QWidget
 public:
     explicit ChartPreview(QWidget *parent) : QWidget(parent)
     {
-        setAccessibleName(u"图表预览"_s);
+        setAccessibleName(uiText(u"图表预览"));
         setMinimumSize(415, 270);
     }
 
@@ -64,7 +65,7 @@ void SpreadsheetEditor::insertChart(std::optional<ChartKind> kind)
         return;
     finishEditing();
     if (m_view->selectedRanges().size() != 1) {
-        emit notice(u"请选中一块连续的数据区域。"_s);
+        emit notice(uiText(u"请选中一块连续的数据区域。"));
         return;
     }
     SheetChart chart;
@@ -95,7 +96,7 @@ void SpreadsheetEditor::insertChart(std::optional<ChartKind> kind)
     auto &charts = next.sheets[next.active].charts;
     const auto index = int(charts.size());
     charts.append(std::move(chart));
-    pushWorkbook(u"插入图表"_s, std::move(next));
+    pushWorkbook(uiText(u"插入图表"), std::move(next));
     m_view->selectChart(index);
     focusGrid();
 }
@@ -111,7 +112,7 @@ void SpreadsheetEditor::editChart()
         return;
     auto next = m_book;
     next.sheets[next.active].charts[index] = std::move(chart);
-    pushWorkbook(u"编辑图表"_s, std::move(next));
+    pushWorkbook(uiText(u"编辑图表"), std::move(next));
     m_view->selectChart(index);
     focusGrid();
 }
@@ -123,14 +124,14 @@ void SpreadsheetEditor::deleteChart()
     finishEditing();
     auto next = m_book;
     next.sheets[next.active].charts.removeAt(m_view->selectedChart());
-    pushWorkbook(u"删除图表"_s, std::move(next));
+    pushWorkbook(uiText(u"删除图表"), std::move(next));
     focusGrid();
 }
 
 bool SpreadsheetEditor::configureChart(SheetChart &chart, bool existing)
 {
     QDialog dialog(this);
-    dialog.setWindowTitle(existing ? u"编辑图表"_s : u"创建图表"_s);
+    dialog.setWindowTitle(existing ? uiText(u"编辑图表") : uiText(u"创建图表"));
     auto *layout = new QVBoxLayout(&dialog);
     auto *body = new QHBoxLayout;
     layout->addLayout(body, 1);
@@ -141,37 +142,37 @@ bool SpreadsheetEditor::configureChart(SheetChart &chart, bool existing)
     for (const auto type : ChartKinds)
         kind->addItem(chartKindName(type).toString(), int(type));
     kind->setCurrentIndex(kind->findData(int(chart.kind)));
-    fields->addRow(u"图表类型"_s, kind);
+    fields->addRow(uiText(u"图表类型"), kind);
     auto *title = new QLineEdit(chart.title, &dialog);
     title->setObjectName(u"chartTitle"_s);
     title->setMaxLength(255);
     title->setMinimumWidth(150);
-    fields->addRow(u"标题"_s, title);
+    fields->addRow(uiText(u"标题"), title);
     auto *source = new QLineEdit(chart.source.name(), &dialog);
     source->setObjectName(u"chartSource"_s);
-    source->setPlaceholderText(existing ? u"使用现有系列"_s : u"例如 A1:D8"_s);
-    fields->addRow(u"数据区域"_s, source);
+    source->setPlaceholderText(existing ? uiText(u"使用现有系列") : uiText(u"例如 A1:D8"));
+    fields->addRow(uiText(u"数据区域"), source);
     auto *direction = new QComboBox(&dialog);
-    direction->addItems({u"按列"_s, u"按行"_s});
+    direction->addItems({uiText(u"按列"), uiText(u"按行")});
     direction->setCurrentIndex(int(chart.seriesInRows));
-    fields->addRow(u"数据系列"_s, direction);
-    auto *headers = new QCheckBox(u"包含系列标题"_s, &dialog);
+    fields->addRow(uiText(u"数据系列"), direction);
+    auto *headers = new QCheckBox(uiText(u"包含系列标题"), &dialog);
     headers->setChecked(chart.headers);
     fields->addRow(headers);
-    auto *categories = new QCheckBox(u"包含分类标签或 X 值"_s, &dialog);
+    auto *categories = new QCheckBox(uiText(u"包含分类标签或 X 值"), &dialog);
     categories->setChecked(chart.categories);
     fields->addRow(categories);
-    auto *legend = new QCheckBox(u"显示图例"_s, &dialog);
+    auto *legend = new QCheckBox(uiText(u"显示图例"), &dialog);
     legend->setChecked(chart.legend);
     fields->addRow(legend);
     auto *anchor = new QLineEdit(chart.anchor.name(), &dialog);
     anchor->setObjectName(u"chartAnchor"_s);
-    fields->addRow(u"左上角单元格"_s, anchor);
+    fields->addRow(uiText(u"左上角单元格"), anchor);
     auto *dimensions = new QHBoxLayout;
     auto *width = new QSpinBox(&dialog);
     auto *height = new QSpinBox(&dialog);
-    width->setAccessibleName(u"图表宽度"_s);
-    height->setAccessibleName(u"图表高度"_s);
+    width->setAccessibleName(uiText(u"图表宽度"));
+    height->setAccessibleName(uiText(u"图表高度"));
     width->setRange(qMin(260, chart.size.width()), qMax(1600, chart.size.width()));
     height->setRange(qMin(180, chart.size.height()), qMax(1200, chart.size.height()));
     width->setValue(chart.size.width());
@@ -179,7 +180,7 @@ bool SpreadsheetEditor::configureChart(SheetChart &chart, bool existing)
     dimensions->addWidget(width);
     dimensions->addWidget(new QLabel(u"×"_s, &dialog));
     dimensions->addWidget(height);
-    fields->addRow(u"宽度 × 高度"_s, dimensions);
+    fields->addRow(uiText(u"宽度 × 高度"), dimensions);
     auto *preview = new ChartPreview(&dialog);
     body->addWidget(preview, 1);
     auto *status = new QLabel(&dialog);
@@ -213,11 +214,11 @@ bool SpreadsheetEditor::configureChart(SheetChart &chart, bool existing)
         const auto data = resolveChartData(m_book, m_results, m_book.active, draft);
         QString message;
         if (!draft.anchor.isValid())
-            message = u"请输入有效的图表位置，例如 E2。"_s;
+            message = uiText(u"请输入有效的图表位置，例如 E2。");
         else if (fromRange && !chartSourceValid(draft))
-            message = u"请选择有效的数据区域，并保留至少一个系列和一个数据点。"_s;
+            message = uiText(u"请选择有效的数据区域，并保留至少一个系列和一个数据点。");
         else if (!existing && !plottableChartData(data, draft.kind))
-            message = circularChart(draft.kind) ? u"饼图和圆环图至少需要一个大于零的数值。"_s : u"请选择包含数值的数据区域。"_s;
+            message = circularChart(draft.kind) ? uiText(u"饼图和圆环图至少需要一个大于零的数值。") : uiText(u"请选择包含数值的数据区域。");
         status->setText(message);
         status->setVisible(!message.isEmpty());
         buttons->button(QDialogButtonBox::Ok)->setEnabled(message.isEmpty());

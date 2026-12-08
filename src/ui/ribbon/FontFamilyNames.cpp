@@ -1,4 +1,5 @@
 #include "ui/ribbon/FontFamilyNames.h"
+#include "ui/UiLanguage.h"
 
 #include <QFontDatabase>
 #include <QHash>
@@ -149,6 +150,8 @@ QString chineseName(QByteArrayView data)
 
 QString displayName(const QString &family)
 {
+    if (hump::uiLanguage() == hump::UiLanguage::English)
+        return family;
     if (containsHan(family))
         return family;
     static const auto chineseFamilies = [] {

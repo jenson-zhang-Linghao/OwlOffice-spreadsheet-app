@@ -1,4 +1,5 @@
 #include "ui/ribbon/Ribbon.h"
+#include "ui/UiLanguage.h"
 #include "ui/ribbon/BorderMenus.h"
 #include "ui/ribbon/ChoiceMenus.h"
 #include "ui/ribbon/ColorMenus.h"
@@ -66,24 +67,24 @@ void Ribbon::buildHome(QHBoxLayout *page)
         return ribbon::menu(control(layout, label, art, {}, kind));
     };
     const auto applyNumber = [this](const QString &code) {
-        m_editor.format(u"设置数字格式"_s, [&](CellStyle &style) { style.numberFormat = code; });
+        m_editor.format(uiText(u"设置数字格式"), [&](CellStyle &style) { style.numberFormat = code; });
     };
 
-    auto *clipboard = row(compactGroup(u"剪贴板"_s));
-    auto *paste = ribbon::menu(control(clipboard, u"粘贴"_s, u"paste", [this] { m_editor.paste(); }, Button::Large), true);
-    for (const auto &[label, mode] : {std::pair{u"粘贴值", Editor::PasteMode::Values},
-         {u"粘贴公式", Editor::PasteMode::Formulas}, {u"粘贴格式", Editor::PasteMode::Format},
-         {u"转置粘贴", Editor::PasteMode::Transpose}, {u"从系统剪贴板粘贴", Editor::PasteMode::Text}}) {
+    auto *clipboard = row(compactGroup(uiText(u"剪贴板")));
+    auto *paste = ribbon::menu(control(clipboard, uiText(u"粘贴"), u"paste", [this] { m_editor.paste(); }, Button::Large), true);
+    for (const auto &[label, mode] : {std::pair{uiTextView(u"粘贴值"), Editor::PasteMode::Values},
+         {uiTextView(u"粘贴公式"), Editor::PasteMode::Formulas}, {uiTextView(u"粘贴格式"), Editor::PasteMode::Format},
+         {uiTextView(u"转置粘贴"), Editor::PasteMode::Transpose}, {uiTextView(u"从系统剪贴板粘贴"), Editor::PasteMode::Text}}) {
         paste->addAction(QString(label), this, [this, mode] { m_editor.pasteSpecial(mode); });
     }
     auto *clipTools = new QVBoxLayout;
     clipTools->setSpacing(1);
     clipboard->addLayout(clipTools);
-    control(clipTools, u"剪切"_s, u"cut", [this] { m_editor.copy(true); }, Button::Text);
-    control(clipTools, u"复制"_s, u"copy", [this] { m_editor.copy(); }, Button::Text, false, false);
-    m_painter = control(clipTools, u"格式刷"_s, u"formatPainter", [this] { m_editor.toggleFormatPainter(); }, Button::Text, true);
+    control(clipTools, uiText(u"剪切"), u"cut", [this] { m_editor.copy(true); }, Button::Text);
+    control(clipTools, uiText(u"复制"), u"copy", [this] { m_editor.copy(); }, Button::Text, false, false);
+    m_painter = control(clipTools, uiText(u"格式刷"), u"formatPainter", [this] { m_editor.toggleFormatPainter(); }, Button::Text, true);
 
-    auto *fonts = compactGroup(u"字体"_s);
+    auto *fonts = compactGroup(uiText(u"字体"));
     auto *font = row(fonts);
     m_font = ChoiceMenus::createFontMenu();
     m_size = ChoiceMenus::createSizeMenu();
@@ -97,7 +98,7 @@ void Ribbon::buildHome(QHBoxLayout *page)
     const auto applyFont = [this](int index) {
         const auto family = m_font->itemData(index).toString();
         if (!family.isEmpty())
-            m_editor.format(u"设置字体"_s, [&](CellStyle &style) { style.family = family; });
+            m_editor.format(uiText(u"设置字体"), [&](CellStyle &style) { style.family = family; });
         m_font->lineEdit()->setModified(false);
         syncSelection();
         m_editor.focusGrid();
@@ -118,7 +119,7 @@ void Ribbon::buildHome(QHBoxLayout *page)
     });
     const auto applySize = [this](double value) {
         if (value >= 1 && value <= 409)
-            m_editor.format(u"设置字号"_s, [value](CellStyle &style) { style.pointSize = value; });
+            m_editor.format(uiText(u"设置字号"), [value](CellStyle &style) { style.pointSize = value; });
         syncSelection();
         m_editor.focusGrid();
     };
@@ -129,7 +130,7 @@ void Ribbon::buildHome(QHBoxLayout *page)
         applySize(m_size->currentText().trimmed().toDouble());
     });
     for (const bool increase : {true, false}) {
-        control(font, increase ? u"增大字号"_s : u"减小字号"_s, increase ? u"growFont" : u"shrinkFont",
+        control(font, increase ? uiText(u"增大字号") : uiText(u"减小字号"), increase ? u"growFont" : u"shrinkFont",
             [this, increase, applySize] {
                 const auto current = m_editor.currentStyle().pointSize;
                 const auto next = increase ? std::upper_bound(FontSizes.cbegin(), FontSizes.cend(), current)
@@ -150,36 +151,36 @@ void Ribbon::buildHome(QHBoxLayout *page)
         });
         return button;
     };
-    m_bold = toggle(u"加粗"_s, u"bold", &CellStyle::bold);
-    m_italic = toggle(u"倾斜"_s, u"italic", &CellStyle::italic);
-    m_strike = toggle(u"删除线"_s, u"strike", &CellStyle::strike);
+    m_bold = toggle(uiText(u"加粗"), u"bold", &CellStyle::bold);
+    m_italic = toggle(uiText(u"倾斜"), u"italic", &CellStyle::italic);
+    m_strike = toggle(uiText(u"删除线"), u"strike", &CellStyle::strike);
     const auto underline = [this](int mode) {
-        m_editor.format(u"设置下划线"_s, [mode](CellStyle &style) {
+        m_editor.format(uiText(u"设置下划线"), [mode](CellStyle &style) {
             style.underline = mode != 0;
             style.doubleUnderline = mode == 2;
         });
     };
-    m_underline = control(fontActions, u"下划线"_s, u"underline", [this, underline] {
+    m_underline = control(fontActions, uiText(u"下划线"), u"underline", [this, underline] {
         underline(m_editor.currentStyle().underline ? 0 : 1);
     }, Button::Icon, true);
     auto *under = ribbon::menu(m_underline, true);
-    option(*under, u"单下划线", 1, [underline] { underline(1); });
-    option(*under, u"双下划线", 2, [underline] { underline(2); });
-    option(*under, u"取消下划线", 0, [underline] { underline(0); });
+    option(*under, uiTextView(u"单下划线"), 1, [underline] { underline(1); });
+    option(*under, uiTextView(u"双下划线"), 2, [underline] { underline(2); });
+    option(*under, uiTextView(u"取消下划线"), 0, [underline] { underline(0); });
     checkedOptions(*under, [this] {
         const auto style = m_editor.currentStyle();
         return style.doubleUnderline ? 2 : style.underline ? 1 : 0;
     });
 
-    auto *border = control(fontActions, u"边框"_s, u"border");
+    auto *border = control(fontActions, uiText(u"边框"), u"border");
     configureBorderMenu(*border, m_editor);
 
     for (bool fill : {true, false}) {
-        const auto name = fill ? u"填充颜色"_s : u"字体颜色"_s;
+        const auto name = fill ? uiText(u"填充颜色") : uiText(u"字体颜色");
         const QStringView artwork = fill ? u"charShading" : u"fontColor";
         auto *button = control(fontActions, name, artwork);
         configureColorButton(*button, artwork, QColor(fill ? u"#ffff00"_s : u"#c00000"_s),
-                             fill ? u"无填充"_s : u"自动颜色"_s, [this, fill] {
+                             fill ? uiText(u"无填充") : uiText(u"自动颜色"), [this, fill] {
             const auto style = m_editor.currentStyle();
             return fill ? style.background : style.foreground;
         }, [this, fill, name](QColor value) {
@@ -188,13 +189,13 @@ void Ribbon::buildHome(QHBoxLayout *page)
         });
     }
 
-    auto *alignment = compactGroup(u"对齐方式"_s);
+    auto *alignment = compactGroup(uiText(u"对齐方式"));
     auto *vertical = row(alignment);
     auto *horizontal = row(alignment);
-    for (const auto &[label, art, mode] : {std::tuple{u"顶端对齐", u"valignTop", Qt::AlignTop},
-            {u"垂直居中", u"valignMiddle", Qt::AlignVCenter}, {u"底端对齐", u"valignBottom", Qt::AlignBottom},
-            {u"左对齐", u"alignLeft", Qt::AlignLeft}, {u"居中", u"alignCenter", Qt::AlignHCenter},
-            {u"右对齐", u"alignRight", Qt::AlignRight}}) {
+    for (const auto &[label, art, mode] : {std::tuple{uiTextView(u"顶端对齐"), u"valignTop", Qt::AlignTop},
+            {uiTextView(u"垂直居中"), u"valignMiddle", Qt::AlignVCenter}, {uiTextView(u"底端对齐"), u"valignBottom", Qt::AlignBottom},
+            {uiTextView(u"左对齐"), u"alignLeft", Qt::AlignLeft}, {uiTextView(u"居中"), u"alignCenter", Qt::AlignHCenter},
+            {uiTextView(u"右对齐"), u"alignRight", Qt::AlignRight}}) {
         const bool isVertical = Qt::Alignment(mode).testAnyFlags(Qt::AlignVertical_Mask);
         auto *button = control(isVertical ? vertical : horizontal, QString(label), art, {}, Button::Icon, true);
         m_alignment.insert(mode, button);
@@ -203,34 +204,34 @@ void Ribbon::buildHome(QHBoxLayout *page)
             syncSelection();
         });
     }
-    auto *rotation = ribbon::menu(control(vertical, u"文字方向"_s, u"textDirection"));
-    for (const auto &[label, angle] : {std::pair{u"横排文字", 0}, {u"逆时针旋转 45°", 45}, {u"顺时针旋转 45°", -45},
-                                          {u"向上旋转 90°", 90}, {u"向下旋转 90°", -90}, {u"竖排文字", 255}}) {
+    auto *rotation = ribbon::menu(control(vertical, uiText(u"文字方向"), u"textDirection"));
+    for (const auto &[label, angle] : {std::pair{uiTextView(u"横排文字"), 0}, {uiTextView(u"逆时针旋转 45°"), 45}, {uiTextView(u"顺时针旋转 45°"), -45},
+                                          {uiTextView(u"向上旋转 90°"), 90}, {uiTextView(u"向下旋转 90°"), -90}, {uiTextView(u"竖排文字"), 255}}) {
         option(*rotation, label, angle, [this, angle] {
-            m_editor.format(u"文字方向"_s, [angle](CellStyle &style) { style.rotation = angle; });
+            m_editor.format(uiText(u"文字方向"), [angle](CellStyle &style) { style.rotation = angle; });
         });
     }
     checkedOptions(*rotation, [this] { return m_editor.currentStyle().rotation; });
-    m_wrap = control(vertical, u"自动换行"_s, u"wrap", {}, Button::Text, true);
+    m_wrap = control(vertical, uiText(u"自动换行"), u"wrap", {}, Button::Text, true);
     connect(m_wrap, &QToolButton::clicked, this, [this](bool enabled) {
-        m_editor.format(u"自动换行"_s, [enabled](CellStyle &style) { style.wrap = enabled; });
+        m_editor.format(uiText(u"自动换行"), [enabled](CellStyle &style) { style.wrap = enabled; });
     });
     for (int amount : {-1, 1}) {
-        control(horizontal, amount > 0 ? u"增加缩进"_s : u"减少缩进"_s, amount > 0 ? u"indentMore" : u"indentLess",
-            [this, amount] { m_editor.format(u"设置缩进"_s, [amount](CellStyle &style) {
+        control(horizontal, amount > 0 ? uiText(u"增加缩进") : uiText(u"减少缩进"), amount > 0 ? u"indentMore" : u"indentLess",
+            [this, amount] { m_editor.format(uiText(u"设置缩进"), [amount](CellStyle &style) {
                 style.indent = qBound(0, style.indent + amount, 15);
                 if (!style.horizontal)
                     style.horizontal = Qt::AlignLeft;
             }); });
     }
-    auto *merge = ribbon::menu(control(horizontal, u"合并后居中"_s, u"merge",
+    auto *merge = ribbon::menu(control(horizontal, uiText(u"合并后居中"), u"merge",
         [this] { m_editor.mergeCells(true, false); }, Button::Text), true);
-    merge->addAction(u"合并后居中"_s, this, [this] { m_editor.mergeCells(true, false); });
-    merge->addAction(u"跨列合并"_s, this, [this] { m_editor.mergeCells(false, true); });
-    merge->addAction(u"合并单元格"_s, &m_editor, &Editor::mergeSelection);
-    merge->addAction(u"取消合并单元格"_s, &m_editor, &Editor::unmergeSelection);
+    merge->addAction(uiText(u"合并后居中"), this, [this] { m_editor.mergeCells(true, false); });
+    merge->addAction(uiText(u"跨列合并"), this, [this] { m_editor.mergeCells(false, true); });
+    merge->addAction(uiText(u"合并单元格"), &m_editor, &Editor::mergeSelection);
+    merge->addAction(uiText(u"取消合并单元格"), &m_editor, &Editor::unmergeSelection);
 
-    auto *numbers = compactGroup(u"数字"_s);
+    auto *numbers = compactGroup(uiText(u"数字"));
     constexpr int ExampleRole = Qt::UserRole + 3;
     m_format = ChoiceMenus::createNumberMenu([this](QComboBox &menu) {
         const auto value = m_editor.currentValue();
@@ -246,17 +247,17 @@ void Ribbon::buildHome(QHBoxLayout *page)
             menu.setItemData(i, u"%1    %2"_s.arg(menu.itemText(i), sample), Qt::AccessibleTextRole);
         }
     });
-    for (const auto &[label, code, sample] : {std::tuple{u"常规", u"", 1234.56},
-        {u"数值", u"0.00", 1234.56}, {u"货币", u"¥#,##0.00", 1234.56}, {u"会计专用", u"accounting", 1234.56},
-        {u"千位分隔", u"#,##0.00", 1234.56}, {u"短日期", u"yyyy/m/d", 45658.0},
-        {u"长日期", u"yyyy\"年\"m\"月\"d\"日\"", 45658.0}, {u"时间", u"h:mm:ss", 0.575},
-        {u"百分比", u"0.00%", 0.1567}, {u"分数", u"# ?/?", 1.25},
-        {u"科学记数", u"0.00E+00", 1234.56}, {u"文本", u"@", 1234.56}}) {
+    for (const auto &[label, code, sample] : {std::tuple{uiTextView(u"常规"), u"", 1234.56},
+        {uiTextView(u"数值"), u"0.00", 1234.56}, {uiTextView(u"货币"), u"¥#,##0.00", 1234.56}, {uiTextView(u"会计专用"), u"accounting", 1234.56},
+        {uiTextView(u"千位分隔"), u"#,##0.00", 1234.56}, {uiTextView(u"短日期"), u"yyyy/m/d", 45658.0},
+        {uiTextView(u"长日期"), u"yyyy\"年\"m\"月\"d\"日\"", 45658.0}, {uiTextView(u"时间"), u"h:mm:ss", 0.575},
+        {uiTextView(u"百分比"), u"0.00%", 0.1567}, {uiTextView(u"分数"), u"# ?/?", 1.25},
+        {uiTextView(u"科学记数"), u"0.00E+00", 1234.56}, {uiTextView(u"文本"), u"@", 1234.56}}) {
         const auto entry = code == QStringView(u"accounting") ? accounting(u"¥") : QString(code);
         m_format->addItem(QString(label), entry);
         m_format->setItemData(m_format->count() - 1, sample, ExampleRole);
     }
-    m_format->addItem(u"更多数字格式…"_s);
+    m_format->addItem(uiText(u"更多数字格式…"));
     row(numbers)->addWidget(m_format);
     m_editControls.append(m_format);
     connect(m_format, &QComboBox::activated, this, [this, applyNumber](int index) {
@@ -267,20 +268,20 @@ void Ribbon::buildHome(QHBoxLayout *page)
         m_editor.focusGrid();
     });
     auto *numeric = row(numbers);
-    auto *currencies = ribbon::menu(control(numeric, u"会计数字格式"_s, u"currency",
+    auto *currencies = ribbon::menu(control(numeric, uiText(u"会计数字格式"), u"currency",
         [applyNumber] { applyNumber(accounting(u"¥")); }), true);
-    for (const auto &[label, code] : {std::pair{u"人民币 ¥", u"¥"}, {u"美元 $", u"$"}, {u"欧元 €", u"€"}})
+    for (const auto &[label, code] : {std::pair{uiTextView(u"人民币 ¥"), u"¥"}, {uiTextView(u"美元 $"), u"$"}, {uiTextView(u"欧元 €"), u"€"}})
         currencies->addAction(QString(label), this, [applyNumber, code] { applyNumber(accounting(code)); });
-    control(numeric, u"百分比样式"_s, u"percent", [applyNumber] { applyNumber(u"0.00%"_s); });
-    control(numeric, u"千位分隔样式"_s, u"comma", [applyNumber] { applyNumber(u"#,##0.00"_s); });
+    control(numeric, uiText(u"百分比样式"), u"percent", [applyNumber] { applyNumber(u"0.00%"_s); });
+    control(numeric, uiText(u"千位分隔样式"), u"comma", [applyNumber] { applyNumber(u"#,##0.00"_s); });
     for (int amount : {1, -1}) {
-        control(numeric, amount > 0 ? u"增加小数位数"_s : u"减少小数位数"_s, amount > 0 ? u"decMore" : u"decLess",
-            [this, amount] { m_editor.format(u"设置小数位数"_s, [amount](CellStyle &style) {
+        control(numeric, amount > 0 ? uiText(u"增加小数位数") : uiText(u"减少小数位数"), amount > 0 ? u"decMore" : u"decLess",
+            [this, amount] { m_editor.format(uiText(u"设置小数位数"), [amount](CellStyle &style) {
                 style.numberFormat = adjustedDecimals(style.numberFormat, amount);
             }); });
     }
 
-    auto *styles = compactGroup(u"样式"_s);
+    auto *styles = compactGroup(uiText(u"样式"));
     styles->setSpacing(2);
     const auto styleMenu = [&](const QString &label, QStringView artwork) {
         auto *button = control(styles, label, artwork, {}, Button::Text);
@@ -289,106 +290,107 @@ void Ribbon::buildHome(QHBoxLayout *page)
         button->setFixedHeight(22);
         button->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
         auto *popup = ribbon::menu(button);
-        button->setMinimumWidth(0);
+        if (uiLanguage() == UiLanguage::SimplifiedChinese)
+            button->setMinimumWidth(0);
         return popup;
     };
-    auto *conditional = styleMenu(u"条件格式"_s, u"conditionalFormat");
+    auto *conditional = styleMenu(uiText(u"条件格式"), u"conditionalFormat");
     using Kind = ConditionalFormat::Kind;
-    for (const auto &[label, kind] : {std::pair{u"大于…", Kind::Greater}, {u"小于…", Kind::Less},
-        {u"介于…", Kind::Between}, {u"等于…", Kind::Equal}, {u"文本包含…", Kind::Text},
-        {u"重复值", Kind::Duplicate}, {u"红黄绿色阶", Kind::ColorScale}}) {
+    for (const auto &[label, kind] : {std::pair{uiTextView(u"大于…"), Kind::Greater}, {uiTextView(u"小于…"), Kind::Less},
+        {uiTextView(u"介于…"), Kind::Between}, {uiTextView(u"等于…"), Kind::Equal}, {uiTextView(u"文本包含…"), Kind::Text},
+        {uiTextView(u"重复值"), Kind::Duplicate}, {uiTextView(u"红黄绿色阶"), Kind::ColorScale}}) {
         conditional->addAction(QString(label), this, [this, kind] { m_editor.condition(kind); });
     }
     conditional->addSeparator();
-    conditional->addAction(u"清除选区规则"_s, this, [this] { m_editor.clearConditions(false); });
-    conditional->addAction(u"清除整张表的规则"_s, this, [this] { m_editor.clearConditions(true); });
-    auto *tables = styleMenu(u"套用表格格式"_s, u"tableFormat");
-    for (const auto &[label, theme] : {std::pair{u"绿色条纹表格", u"TableStyleMedium4"},
-            {u"蓝色条纹表格", u"TableStyleMedium2"}, {u"紫色条纹表格", u"TableStyleMedium5"}}) {
+    conditional->addAction(uiText(u"清除选区规则"), this, [this] { m_editor.clearConditions(false); });
+    conditional->addAction(uiText(u"清除整张表的规则"), this, [this] { m_editor.clearConditions(true); });
+    auto *tables = styleMenu(uiText(u"套用表格格式"), u"tableFormat");
+    for (const auto &[label, theme] : {std::pair{uiTextView(u"绿色条纹表格"), u"TableStyleMedium4"},
+            {uiTextView(u"蓝色条纹表格"), u"TableStyleMedium2"}, {uiTextView(u"紫色条纹表格"), u"TableStyleMedium5"}}) {
         const auto color = tableColors(theme).first;
         tables->addAction(swatch(color), QString(label), this, [this, theme] { m_editor.tableStyle(QString(theme)); });
     }
-    auto *presets = styleMenu(u"单元格样式"_s, u"cellFormat");
-    presets->addAction(u"常规"_s, this, [this] { m_editor.clear(Editor::ClearMode::Formats); });
-    for (const auto &[label, background, foreground] : {std::tuple{u"好", u"#dff2e4", u"#176344"},
-            {u"适中", u"#fbefca", u"#764e12"}, {u"差", u"#fce0e4", u"#992037"}}) {
+    auto *presets = styleMenu(uiText(u"单元格样式"), u"cellFormat");
+    presets->addAction(uiText(u"常规"), this, [this] { m_editor.clear(Editor::ClearMode::Formats); });
+    for (const auto &[label, background, foreground] : {std::tuple{uiTextView(u"好"), u"#dff2e4", u"#176344"},
+            {uiTextView(u"适中"), u"#fbefca", u"#764e12"}, {uiTextView(u"差"), u"#fce0e4", u"#992037"}}) {
         const QColor fill{QString(background)};
         const QColor color{QString(foreground)};
         presets->addAction(swatch(fill), QString(label), this, [this, fill, color] {
-            m_editor.format(u"应用单元格样式"_s, [=](CellStyle &style) { style.background = fill; style.foreground = color; });
+            m_editor.format(uiText(u"应用单元格样式"), [=](CellStyle &style) { style.background = fill; style.foreground = color; });
         });
     }
 
-    auto *cells = row(compactGroup(u"单元格"_s));
-    auto *insert = combo(cells, u"插入"_s, u"insertCells"_s);
-    insert->addAction(u"插入工作表行"_s, this, [this] { m_editor.changeAxis(true, true); });
-    insert->addAction(u"插入工作表列"_s, this, [this] { m_editor.changeAxis(false, true); });
-    insert->addAction(u"插入工作表"_s, &m_editor, &Editor::addSheet);
-    insert->addAction(icon(u"appendRow"), u"在下方追加行"_s, &m_editor, &Editor::appendRows);
-    auto *remove = combo(cells, u"删除"_s, u"deleteCells"_s);
-    remove->addAction(u"删除工作表行"_s, this, [this] { m_editor.changeAxis(true, false); });
-    remove->addAction(u"删除工作表列"_s, this, [this] { m_editor.changeAxis(false, false); });
-    remove->addAction(u"删除工作表"_s, &m_editor, &Editor::deleteSheet);
-    auto *size = combo(cells, u"格式"_s, u"cellFormat"_s);
-    size->addAction(u"单元格大小"_s)->setEnabled(false);
-    size->addAction(u"行高…"_s, this, [this] { m_editor.dimensionSize(true, false); });
-    size->addAction(u"自动调整行高"_s, this, [this] { m_editor.dimensionSize(true, true); });
-    size->addAction(u"列宽…"_s, this, [this] { m_editor.dimensionSize(false, false); });
-    size->addAction(u"自动调整列宽"_s, this, [this] { m_editor.dimensionSize(false, true); });
+    auto *cells = row(compactGroup(uiText(u"单元格")));
+    auto *insert = combo(cells, uiText(u"插入"), u"insertCells"_s);
+    insert->addAction(uiText(u"插入工作表行"), this, [this] { m_editor.changeAxis(true, true); });
+    insert->addAction(uiText(u"插入工作表列"), this, [this] { m_editor.changeAxis(false, true); });
+    insert->addAction(uiText(u"插入工作表"), &m_editor, &Editor::addSheet);
+    insert->addAction(icon(u"appendRow"), uiText(u"在下方追加行"), &m_editor, &Editor::appendRows);
+    auto *remove = combo(cells, uiText(u"删除"), u"deleteCells"_s);
+    remove->addAction(uiText(u"删除工作表行"), this, [this] { m_editor.changeAxis(true, false); });
+    remove->addAction(uiText(u"删除工作表列"), this, [this] { m_editor.changeAxis(false, false); });
+    remove->addAction(uiText(u"删除工作表"), &m_editor, &Editor::deleteSheet);
+    auto *size = combo(cells, uiText(u"格式"), u"cellFormat"_s);
+    size->addAction(uiText(u"单元格大小"))->setEnabled(false);
+    size->addAction(uiText(u"行高…"), this, [this] { m_editor.dimensionSize(true, false); });
+    size->addAction(uiText(u"自动调整行高"), this, [this] { m_editor.dimensionSize(true, true); });
+    size->addAction(uiText(u"列宽…"), this, [this] { m_editor.dimensionSize(false, false); });
+    size->addAction(uiText(u"自动调整列宽"), this, [this] { m_editor.dimensionSize(false, true); });
     size->addSeparator();
-    size->addAction(u"可见性"_s)->setEnabled(false);
-    auto *visibility = size->addMenu(u"隐藏与取消隐藏"_s);
-    visibility->addAction(u"隐藏行"_s, this, [this] { m_editor.hideAxis(true, true); });
-    visibility->addAction(u"取消隐藏行"_s, this, [this] { m_editor.hideAxis(true, false); });
-    visibility->addAction(u"隐藏列"_s, this, [this] { m_editor.hideAxis(false, true); });
-    visibility->addAction(u"取消隐藏列"_s, this, [this] { m_editor.hideAxis(false, false); });
-    visibility->addAction(u"隐藏工作表"_s, &m_editor, &Editor::hideSheet);
-    visibility->addAction(u"取消隐藏工作表…"_s, &m_editor, &Editor::unhideSheet);
+    size->addAction(uiText(u"可见性"))->setEnabled(false);
+    auto *visibility = size->addMenu(uiText(u"隐藏与取消隐藏"));
+    visibility->addAction(uiText(u"隐藏行"), this, [this] { m_editor.hideAxis(true, true); });
+    visibility->addAction(uiText(u"取消隐藏行"), this, [this] { m_editor.hideAxis(true, false); });
+    visibility->addAction(uiText(u"隐藏列"), this, [this] { m_editor.hideAxis(false, true); });
+    visibility->addAction(uiText(u"取消隐藏列"), this, [this] { m_editor.hideAxis(false, false); });
+    visibility->addAction(uiText(u"隐藏工作表"), &m_editor, &Editor::hideSheet);
+    visibility->addAction(uiText(u"取消隐藏工作表…"), &m_editor, &Editor::unhideSheet);
     size->addSeparator();
-    size->addAction(u"工作表"_s)->setEnabled(false);
-    size->addAction(u"重命名工作表…"_s, &m_editor, &Editor::renameSheet);
-    size->addAction(icon(u"freeze"), u"冻结或取消冻结窗格"_s, &m_editor, &Editor::toggleFreeze);
+    size->addAction(uiText(u"工作表"))->setEnabled(false);
+    size->addAction(uiText(u"重命名工作表…"), &m_editor, &Editor::renameSheet);
+    size->addAction(icon(u"freeze"), uiText(u"冻结或取消冻结窗格"), &m_editor, &Editor::toggleFreeze);
     size->addSeparator();
-    size->addAction(icon(u"cellFormat"), u"设置单元格格式…"_s, &m_editor, &Editor::formatCellsDialog);
+    size->addAction(icon(u"cellFormat"), uiText(u"设置单元格格式…"), &m_editor, &Editor::formatCellsDialog);
 
-    auto *editing = row(compactGroup(u"编辑"_s));
+    auto *editing = row(compactGroup(uiText(u"编辑")));
     auto *quick = new QVBoxLayout;
     quick->setSpacing(1);
     editing->addLayout(quick);
-    auto *sum = ribbon::menu(control(quick, u"自动求和"_s, u"sigma", [this] { m_editor.autoSum(u"SUM"_s); }, Button::Text), true);
-    for (const auto &[label, function] : {std::pair{u"求和", u"SUM"}, {u"平均值", u"AVERAGE"}, {u"计数", u"COUNT"},
-            {u"最大值", u"MAX"}, {u"最小值", u"MIN"}}) {
+    auto *sum = ribbon::menu(control(quick, uiText(u"自动求和"), u"sigma", [this] { m_editor.autoSum(u"SUM"_s); }, Button::Text), true);
+    for (const auto &[label, function] : {std::pair{uiTextView(u"求和"), u"SUM"}, {uiTextView(u"平均值"), u"AVERAGE"}, {uiTextView(u"计数"), u"COUNT"},
+            {uiTextView(u"最大值"), u"MAX"}, {uiTextView(u"最小值"), u"MIN"}}) {
         sum->addAction(QString(label), this, [this, function] { m_editor.autoSum(QString(function)); });
     }
-    auto *fill = ribbon::menu(control(quick, u"填充"_s, u"fillDown", {}, Button::Text));
+    auto *fill = ribbon::menu(control(quick, uiText(u"填充"), u"fillDown", {}, Button::Text));
     using Fill = Editor::FillDirection;
-    for (const auto &[label, mode] : {std::pair{u"向下填充", Fill::Down}, {u"向右填充", Fill::Right},
-                                      {u"向上填充", Fill::Up}, {u"向左填充", Fill::Left}, {u"填充序列", Fill::Series}})
+    for (const auto &[label, mode] : {std::pair{uiTextView(u"向下填充"), Fill::Down}, {uiTextView(u"向右填充"), Fill::Right},
+                                      {uiTextView(u"向上填充"), Fill::Up}, {uiTextView(u"向左填充"), Fill::Left}, {uiTextView(u"填充序列"), Fill::Series}})
         fill->addAction(QString(label), this, [this, mode] { m_editor.fill(mode); });
-    auto *clear = ribbon::menu(control(quick, u"清除"_s, u"clear", {}, Button::Text));
+    auto *clear = ribbon::menu(control(quick, uiText(u"清除"), u"clear", {}, Button::Text));
     using Clear = Editor::ClearMode;
-    for (const auto &[label, mode] : {std::pair{u"清除全部", Clear::All}, {u"清除格式", Clear::Formats},
-                                      {u"清除内容", Clear::Contents}, {u"清除批注和注释", Clear::Notes}})
+    for (const auto &[label, mode] : {std::pair{uiTextView(u"清除全部"), Clear::All}, {uiTextView(u"清除格式"), Clear::Formats},
+                                      {uiTextView(u"清除内容"), Clear::Contents}, {uiTextView(u"清除批注和注释"), Clear::Notes}})
         clear->addAction(mode == Clear::Notes ? icon(u"deleteComment") : QIcon{}, QString(label), this,
                          [this, mode] { m_editor.clear(mode); });
-    auto *sort = combo(editing, u"排序和筛选"_s, u"sortFilter"_s);
-    sort->addAction(u"升序"_s, this, [this] { m_editor.sortSelection(false); });
-    sort->addAction(u"降序"_s, this, [this] { m_editor.sortSelection(true); });
-    sort->addAction(u"筛选…"_s, &m_editor, &Editor::filterSelection);
-    sort->addAction(u"清除筛选条件"_s, &m_editor, &Editor::clearFilter);
-    sort->addAction(u"取消筛选"_s, &m_editor, &Editor::removeFilter);
-    sort->addAction(u"重新应用"_s, &m_editor, &Editor::recalculate);
-    auto *find = ribbon::menu(control(editing, u"查找和选择"_s, u"find", {}, Button::Large, false, false));
-    find->addAction(icon(u"find"), u"查找…"_s, this, [this] { m_editor.findReplace(false); });
-    find->addAction(icon(u"replace"), u"替换…"_s, this, [this] { m_editor.findReplace(true); });
-    find->addAction(u"定位到单元格…"_s, &m_editor, &Editor::goToDialog);
-    find->addAction(u"选择公式"_s, this, [this] { m_editor.selectKind(Editor::SelectKind::Formulas); });
-    find->addAction(u"选择常量"_s, this, [this] { m_editor.selectKind(Editor::SelectKind::Constants); });
-    find->addAction(u"选择空值"_s, this, [this] { m_editor.selectKind(Editor::SelectKind::Blanks); });
-    auto *addons = ribbon::menu(control(row(group(page, u"加载项"_s)), u"内置加载项"_s, u"addIns",
+    auto *sort = combo(editing, uiText(u"排序和筛选"), u"sortFilter"_s);
+    sort->addAction(uiText(u"升序"), this, [this] { m_editor.sortSelection(false); });
+    sort->addAction(uiText(u"降序"), this, [this] { m_editor.sortSelection(true); });
+    sort->addAction(uiText(u"筛选…"), &m_editor, &Editor::filterSelection);
+    sort->addAction(uiText(u"清除筛选条件"), &m_editor, &Editor::clearFilter);
+    sort->addAction(uiText(u"取消筛选"), &m_editor, &Editor::removeFilter);
+    sort->addAction(uiText(u"重新应用"), &m_editor, &Editor::recalculate);
+    auto *find = ribbon::menu(control(editing, uiText(u"查找和选择"), u"find", {}, Button::Large, false, false));
+    find->addAction(icon(u"find"), uiText(u"查找…"), this, [this] { m_editor.findReplace(false); });
+    find->addAction(icon(u"replace"), uiText(u"替换…"), this, [this] { m_editor.findReplace(true); });
+    find->addAction(uiText(u"定位到单元格…"), &m_editor, &Editor::goToDialog);
+    find->addAction(uiText(u"选择公式"), this, [this] { m_editor.selectKind(Editor::SelectKind::Formulas); });
+    find->addAction(uiText(u"选择常量"), this, [this] { m_editor.selectKind(Editor::SelectKind::Constants); });
+    find->addAction(uiText(u"选择空值"), this, [this] { m_editor.selectKind(Editor::SelectKind::Blanks); });
+    auto *addons = ribbon::menu(control(row(group(page, uiText(u"加载项"))), uiText(u"内置加载项"), u"addIns",
                                       {}, Button::Large, false, false));
-    addons->addAction(u"清理选区文本空格"_s, &m_editor, &Editor::trimSelection);
-    addons->addAction(u"查看当前公式的引用"_s, &m_editor, &Editor::showReferences);
+    addons->addAction(uiText(u"清理选区文本空格"), &m_editor, &Editor::trimSelection);
+    addons->addAction(uiText(u"查看当前公式的引用"), &m_editor, &Editor::showReferences);
 }
 
 }

@@ -1,4 +1,5 @@
 #include "editor/SheetView.h"
+#include "ui/UiLanguage.h"
 #include "editor/ChartPainter.h"
 #include "editor/SheetModel.h"
 
@@ -402,7 +403,7 @@ SheetView::SheetView(QWidget *parent) : QTableView(parent)
 {
     setHorizontalHeader(new FilterHeader(this));
     setObjectName(u"sheetGrid"_s);
-    setAccessibleName(u"工作表网格"_s);
+    setAccessibleName(uiText(u"工作表网格"));
     setAttribute(Qt::WA_InputMethodEnabled);
     setItemDelegate(new CellDelegate(this));
     setSelectionMode(QAbstractItemView::ExtendedSelection);

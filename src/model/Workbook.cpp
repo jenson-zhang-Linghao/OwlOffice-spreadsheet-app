@@ -1,4 +1,5 @@
 #include "model/Workbook.h"
+#include "ui/UiLanguage.h"
 #include "formula/References.h"
 
 #include <QRegularExpression>
@@ -212,13 +213,13 @@ QString Workbook::validateSheetName(const QString &name, int except) const
     if (name.trimmed().isEmpty() || name.size() > 31 || invalid.match(name).hasMatch()
         || name.startsWith(u'\'') || name.endsWith(u'\'')
         || name.compare(u"History", Qt::CaseInsensitive) == 0)
-        return u"工作表名称必须为 1 至 31 个字符，且符合 Excel 的命名规则。"_s;
+        return uiText(u"工作表名称必须为 1 至 31 个字符，且符合 Excel 的命名规则。");
     for (const auto reserved : {u"__xld_checkmarks", u"__so_editables", u"__so_cell_marks"}) {
         if (name.compare(reserved, Qt::CaseInsensitive) == 0)
-            return u"此名称保留给工作簿元数据。"_s;
+            return uiText(u"此名称保留给工作簿元数据。");
     }
     const auto index = sheetIndex(name);
-    return index >= 0 && index != except ? u"工作表名称已存在。"_s : QString{};
+    return index >= 0 && index != except ? uiText(u"工作表名称已存在。") : QString{};
 }
 
 const CellStyle &Workbook::style(int index) const

@@ -1,4 +1,5 @@
 #include "io/xlsx/XlsxPictures.h"
+#include "ui/UiLanguage.h"
 #include "io/xlsx/XlsxCharts.h"
 #include "io/xlsx/XlsxStyles.h"
 
@@ -235,7 +236,7 @@ QByteArray writeDrawings(const Sheet &sheet)
         xml.writeStartElement(u"xdr:nvPicPr"_s);
         xml.writeEmptyElement(u"xdr:cNvPr"_s);
         xml.writeAttribute(u"id"_s, id);
-        xml.writeAttribute(u"name"_s, picture.name.isEmpty() ? u"图片 %1"_s.arg(id) : picture.name);
+        xml.writeAttribute(u"name"_s, picture.name.isEmpty() ? uiText(u"图片 %1").arg(id) : picture.name);
         xml.writeStartElement(u"xdr:cNvPicPr"_s);
         xml.writeEmptyElement(u"a:picLocks"_s);
         xml.writeAttribute(u"noChangeAspect"_s, u"1");

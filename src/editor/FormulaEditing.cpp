@@ -1,4 +1,5 @@
 #include "editor/SpreadsheetEditor.h"
+#include "ui/UiLanguage.h"
 #include "editor/SheetModel.h"
 #include "editor/SheetView.h"
 #include "formula/FunctionCatalog.h"
@@ -62,23 +63,23 @@ void SpreadsheetEditor::chooseFunction()
         return;
     finishEditing();
     QDialog dialog(this);
-    dialog.setWindowTitle(u"插入函数"_s);
+    dialog.setWindowTitle(uiText(u"插入函数"));
     dialog.resize(460, 380);
     auto *layout = new QFormLayout(&dialog);
     auto *query = new QLineEdit(&dialog);
     query->setObjectName(u"functionSearch"_s);
-    query->setPlaceholderText(u"输入函数名称或用途"_s);
-    layout->addRow(u"搜索"_s, query);
+    query->setPlaceholderText(uiText(u"输入函数名称或用途"));
+    layout->addRow(uiText(u"搜索"), query);
     auto *category = new QComboBox(&dialog);
-    category->addItem(u"全部函数"_s, -1);
-    category->addItem(u"最近使用"_s, -2);
+    category->addItem(uiText(u"全部函数"), -1);
+    category->addItem(uiText(u"最近使用"), -2);
     for (auto group : {FunctionCategory::Finance, FunctionCategory::Logic, FunctionCategory::Text,
                        FunctionCategory::Date, FunctionCategory::Lookup, FunctionCategory::Math, FunctionCategory::Statistics})
         category->addItem(functionCategoryName(group).toString(), int(group));
-    layout->addRow(u"类别"_s, category);
+    layout->addRow(uiText(u"类别"), category);
     auto *list = new QListWidget(&dialog);
     list->setObjectName(u"functionChoices"_s);
-    list->setAccessibleName(u"函数列表"_s);
+    list->setAccessibleName(uiText(u"函数列表"));
     layout->addRow(list);
     auto *signature = new QLabel(&dialog);
     signature->setWordWrap(true);
@@ -88,7 +89,7 @@ void SpreadsheetEditor::chooseFunction()
     auto *accept = buttons->button(QDialogButtonBox::Ok);
     const auto describe = [=](QListWidgetItem *current) {
         const auto *function = current ? functionInfo(current->data(Qt::UserRole).toString()) : nullptr;
-        signature->setText(function ? u"%1(%2)"_s.arg(function->name, function->parameters) : u"未找到匹配的函数。"_s);
+        signature->setText(function ? u"%1(%2)"_s.arg(function->name, function->parameters) : uiText(u"未找到匹配的函数。"));
         accept->setEnabled(function != nullptr);
     };
     const auto refresh = [&] {
@@ -139,7 +140,7 @@ void SpreadsheetEditor::recalculateCurrentSheet()
     updateFilteredRows();
     m_model->refresh();
     updateSelection();
-    emit notice(u"工作表“%1”已重算。"_s.arg(sheet().name));
+    emit notice(uiText(u"工作表“%1”已重算。").arg(sheet().name));
 }
 
 void SpreadsheetEditor::clearFormulaTrace()
@@ -185,11 +186,11 @@ void SpreadsheetEditor::traceFormula(bool dependents)
     }
     m_view->setFormulaTrace(origin, std::move(local), dependents);
     if (!otherSheets.isEmpty()) {
-        showFormulaLocations(dependents ? u"跨工作表的从属单元格"_s : u"跨工作表的引用单元格"_s, otherSheets);
+        showFormulaLocations(dependents ? uiText(u"跨工作表的从属单元格") : uiText(u"跨工作表的引用单元格"), otherSheets);
     } else if (matches.isEmpty()) {
-        emit notice(dependents ? u"没有其他公式直接引用此单元格。"_s : u"当前公式没有可追踪的单元格引用。"_s);
+        emit notice(dependents ? uiText(u"没有其他公式直接引用此单元格。") : uiText(u"当前公式没有可追踪的单元格引用。"));
     } else if (matches.size() > 256) {
-        emit notice(u"已显示最多 256 处直接引用。"_s);
+        emit notice(uiText(u"已显示最多 256 处直接引用。"));
     }
 }
 
@@ -206,10 +207,10 @@ void SpreadsheetEditor::checkFormulaErrors()
             errors.append({m_book.active, {address, address}, u"%1　%2"_s.arg(value.text, it->entry().left(190))});
     }
     if (errors.isEmpty()) {
-        emit notice(u"当前工作表没有公式错误。"_s);
+        emit notice(uiText(u"当前工作表没有公式错误。"));
         return;
     }
-    showFormulaLocations(u"公式错误检查"_s, errors);
+    showFormulaLocations(uiText(u"公式错误检查"), errors);
 }
 
 void SpreadsheetEditor::showFormulaLocations(const QString &title, const QList<FormulaLocation> &locations)
@@ -228,7 +229,7 @@ void SpreadsheetEditor::showFormulaLocations(const QString &title, const QList<F
     }
     layout->addWidget(list);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
-    auto *jump = buttons->addButton(u"定位"_s, QDialogButtonBox::AcceptRole);
+    auto *jump = buttons->addButton(uiText(u"定位"), QDialogButtonBox::AcceptRole);
     layout->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);

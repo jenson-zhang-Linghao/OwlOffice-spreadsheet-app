@@ -1,4 +1,5 @@
 #include "editor/ChartPainter.h"
+#include "ui/UiLanguage.h"
 
 #include <QPainter>
 #include <QPainterPath>
@@ -304,7 +305,7 @@ void paintChart(QPainter &painter, const QRectF &bounds, const SheetChart &chart
     auto content = page.adjusted(12, top, -12, -12);
     if (!plottableChartData(data, chart.kind)) {
         painter.setPen(Muted);
-        label(painter, content, Qt::AlignCenter, u"暂无可绘制的数据"_s);
+        label(painter, content, Qt::AlignCenter, uiText(u"暂无可绘制的数据"));
     } else {
         if (chart.legend) {
             QStringList names;

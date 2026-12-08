@@ -1,4 +1,5 @@
 #include "ui/ribbon/ChoiceMenus.h"
+#include "ui/UiLanguage.h"
 #include "ui/ribbon/FontFamilyNames.h"
 #include "ui/ribbon/RibbonMenus.h"
 
@@ -107,7 +108,8 @@ public:
     {
         setObjectName(kind == Choice::Number ? u"numberFormatMenu"_s : u"ribbonTypographyMenu"_s);
         setStyle(hump::ribbon::popupStyle());
-        setFixedSize(kind == Choice::Font ? FontMenuWidth : kind == Choice::Size ? SizeMenuWidth : 138, 28);
+        const int numberWidth = hump::uiLanguage() == hump::UiLanguage::English ? 174 : 138;
+        setFixedSize(kind == Choice::Font ? FontMenuWidth : kind == Choice::Size ? SizeMenuWidth : numberWidth, 28);
         setMaxVisibleItems(kind == Choice::Size ? 19 : kind == Choice::Number ? 13 : 12);
         auto *list = new QListView;
         list->setObjectName(u"typographyChoices"_s);
@@ -245,14 +247,14 @@ namespace ChoiceMenus {
 QComboBox *createNumberMenu(std::function<void(QComboBox &)> refresh)
 {
     auto *menu = new ChoiceMenu(Choice::Number, std::move(refresh));
-    menu->setAccessibleName(u"数字格式"_s);
+    menu->setAccessibleName(hump::uiText(u"数字格式"));
     return menu;
 }
 
 QComboBox *createFontMenu()
 {
     auto *menu = new ChoiceMenu(Choice::Font);
-    menu->setAccessibleName(u"字体"_s);
+    menu->setAccessibleName(hump::uiText(u"字体"));
     menu->setEditable(true);
     menu->setInsertPolicy(QComboBox::NoInsert);
 
@@ -290,8 +292,8 @@ QComboBox *createFontMenu()
 QComboBox *createSizeMenu()
 {
     auto *menu = new ChoiceMenu(Choice::Size);
-    menu->setAccessibleName(u"字号"_s);
-    menu->setToolTip(u"字号（磅）"_s);
+    menu->setAccessibleName(hump::uiText(u"字号"));
+    menu->setToolTip(hump::uiText(u"字号（磅）"));
     return menu;
 }
 

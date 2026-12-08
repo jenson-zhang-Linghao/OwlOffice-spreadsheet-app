@@ -1,4 +1,5 @@
 #include "editor/SheetView.h"
+#include "ui/UiLanguage.h"
 
 #include <QHeaderView>
 #include <QResizeEvent>
@@ -77,7 +78,7 @@ void SheetView::applyFrozenPanes(const Sheet &sheet, const QSet<int> &filteredRo
             if (!pane) {
                 pane = new SheetView(this);
                 pane->m_frozenOwner = this;
-                pane->setAccessibleName(u"冻结的单元格"_s);
+                pane->setAccessibleName(uiText(u"冻结的单元格"));
                 pane->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
                 pane->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
                 pane->setAutoScroll(false);

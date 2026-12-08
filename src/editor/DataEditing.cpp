@@ -1,4 +1,5 @@
 #include "editor/SpreadsheetEditor.h"
+#include "ui/UiLanguage.h"
 #include "editor/SheetView.h"
 #include "formula/References.h"
 #include "model/HomeFormats.h"
@@ -62,14 +63,14 @@ void SpreadsheetEditor::sortDialog()
     finishEditing();
     auto range = dataArea(sheet(), selection());
     if (!range.isValid() || range.size() > EditLimit || range.first.row >= range.last.row || m_view->selectedRanges().size() != 1) {
-        emit notice(u"请选择至少两行的连续数据区域。"_s);
+        emit notice(uiText(u"请选择至少两行的连续数据区域。"));
         return;
     }
     QDialog dialog(this);
-    dialog.setWindowTitle(u"自定义排序"_s);
+    dialog.setWindowTitle(uiText(u"自定义排序"));
     auto *layout = new QFormLayout(&dialog);
-    layout->addRow(u"排序区域"_s, new QLabel(range.name(), &dialog));
-    auto *headers = new QCheckBox(u"首行为标题"_s, &dialog);
+    layout->addRow(uiText(u"排序区域"), new QLabel(range.name(), &dialog));
+    auto *headers = new QCheckBox(uiText(u"首行为标题"), &dialog);
     headers->setObjectName(u"sortHeaders"_s);
     headers->setChecked(hasDataHeader(sheet(), range));
     layout->addRow(headers);
@@ -79,16 +80,16 @@ void SpreadsheetEditor::sortDialog()
     secondary->setObjectName(u"sortSecondaryColumn"_s);
     auto *firstOrder = new QComboBox(&dialog);
     auto *secondOrder = new QComboBox(&dialog);
-    firstOrder->addItems({u"升序"_s, u"降序"_s});
-    secondOrder->addItems({u"升序"_s, u"降序"_s});
+    firstOrder->addItems({uiText(u"升序"), uiText(u"降序")});
+    secondOrder->addItems({uiText(u"升序"), uiText(u"降序")});
     auto *first = new QHBoxLayout;
     first->addWidget(primary, 1);
     first->addWidget(firstOrder);
-    layout->addRow(u"主要关键字"_s, first);
+    layout->addRow(uiText(u"主要关键字"), first);
     auto *second = new QHBoxLayout;
     second->addWidget(secondary, 1);
     second->addWidget(secondOrder);
-    layout->addRow(u"次要关键字"_s, second);
+    layout->addRow(uiText(u"次要关键字"), second);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     layout->addRow(buttons);
     const auto refresh = [&] {
@@ -96,7 +97,7 @@ void SpreadsheetEditor::sortDialog()
         const int extra = secondary->count() ? secondary->currentData().toInt() : -1;
         primary->clear();
         secondary->clear();
-        secondary->addItem(u"无"_s, -1);
+        secondary->addItem(uiText(u"无"), -1);
         for (int column = range.first.column; column <= range.last.column; ++column) {
             const auto label = columnLabel(sheet(), range.first.row, column, headers->isChecked());
             primary->addItem(label, column);
@@ -120,7 +121,7 @@ void SpreadsheetEditor::sortDialog()
     QList<std::pair<int, bool>> keys{{column, firstOrder->currentIndex() == 1}};
     if (extra >= 0 && extra != column)
         keys.append({extra, secondOrder->currentIndex() == 1});
-    sortRows(range, keys, u"自定义排序"_s);
+    sortRows(range, keys, uiText(u"自定义排序"));
 }
 
 void SpreadsheetEditor::removeDuplicates()
@@ -131,25 +132,25 @@ void SpreadsheetEditor::removeDuplicates()
     auto range = dataArea(sheet(), selection());
     if (!range.isValid() || range.size() > EditLimit || range.first.row >= range.last.row
         || sheet().intersectsMerge(range) || m_view->selectedRanges().size() != 1) {
-        emit notice(u"请选择至少两行且没有合并单元格的连续数据区域。"_s);
+        emit notice(uiText(u"请选择至少两行且没有合并单元格的连续数据区域。"));
         return;
     }
     QDialog dialog(this);
-    dialog.setWindowTitle(u"删除重复项"_s);
+    dialog.setWindowTitle(uiText(u"删除重复项"));
     auto *layout = new QFormLayout(&dialog);
-    layout->addRow(u"数据区域"_s, new QLabel(range.name(), &dialog));
-    auto *headers = new QCheckBox(u"首行为标题"_s, &dialog);
+    layout->addRow(uiText(u"数据区域"), new QLabel(range.name(), &dialog));
+    auto *headers = new QCheckBox(uiText(u"首行为标题"), &dialog);
     headers->setObjectName(u"duplicateHeaders"_s);
     headers->setChecked(hasDataHeader(sheet(), range));
     layout->addRow(headers);
     auto *columns = new QListWidget(&dialog);
     columns->setObjectName(u"duplicateColumns"_s);
-    columns->setAccessibleName(u"用于判断重复的列"_s);
+    columns->setAccessibleName(uiText(u"用于判断重复的列"));
     for (int column = range.first.column; column <= range.last.column; ++column) {
         auto *item = new QListWidgetItem(columnLabel(sheet(), range.first.row, column, headers->isChecked()), columns);
         item->setCheckState(Qt::Checked);
     }
-    layout->addRow(u"比较列"_s, columns);
+    layout->addRow(uiText(u"比较列"), columns);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     layout->addRow(buttons);
     const auto selectedColumns = [&] {
@@ -194,7 +195,7 @@ void SpreadsheetEditor::removeDuplicates()
     }
     const int removed = range.last.row - range.first.row + 1 - int(kept.size());
     if (removed <= 0) {
-        emit notice(u"未找到重复项。"_s);
+        emit notice(uiText(u"未找到重复项。"));
         return;
     }
     QList<CellChange> changes;
@@ -218,8 +219,8 @@ void SpreadsheetEditor::removeDuplicates()
             changes.append({at, before, std::move(after)});
         }
     }
-    pushChanges(u"删除重复项"_s, std::move(changes));
-    emit notice(u"已删除 %1 行重复数据，保留 %2 行。"_s.arg(removed).arg(kept.size()));
+    pushChanges(uiText(u"删除重复项"), std::move(changes));
+    emit notice(uiText(u"已删除 %1 行重复数据，保留 %2 行。").arg(removed).arg(kept.size()));
 }
 
 }

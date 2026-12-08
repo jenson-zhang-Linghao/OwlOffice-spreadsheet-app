@@ -1,4 +1,5 @@
 #include "ui/ribbon/Ribbon.h"
+#include "ui/UiLanguage.h"
 #include "editor/SpreadsheetEditor.h"
 #include "ui/ribbon/RibbonWidgets.h"
 
@@ -31,7 +32,7 @@ QIcon fitIcon()
 
 void Ribbon::buildView(QHBoxLayout *page)
 {
-    auto *display = row(group(page, u"显示"_s, false));
+    auto *display = row(group(page, uiText(u"显示"), false));
     display->setSpacing(16);
     auto *sheet = new QVBoxLayout;
     auto *editor = new QVBoxLayout;
@@ -44,31 +45,31 @@ void Ribbon::buildView(QHBoxLayout *page)
         layout->addWidget(box);
         return box;
     };
-    m_gridLines = check(sheet, u"网格线"_s, u"显示工作表网格线"_s, &SpreadsheetEditor::setGridLines);
-    m_headings = check(sheet, u"行列标题"_s, u"显示行号和列名"_s, &SpreadsheetEditor::setHeadings);
-    m_formulaBar = check(editor, u"编辑栏"_s, u"显示公式编辑栏和名称框"_s, &SpreadsheetEditor::setFormulaBarVisible);
-    m_viewFormulas = check(editor, u"显示公式"_s, u"直接在单元格中显示公式"_s, &SpreadsheetEditor::showFormulas);
+    m_gridLines = check(sheet, uiText(u"网格线"), uiText(u"显示工作表网格线"), &SpreadsheetEditor::setGridLines);
+    m_headings = check(sheet, uiText(u"行列标题"), uiText(u"显示行号和列名"), &SpreadsheetEditor::setHeadings);
+    m_formulaBar = check(editor, uiText(u"编辑栏"), uiText(u"显示公式编辑栏和名称框"), &SpreadsheetEditor::setFormulaBarVisible);
+    m_viewFormulas = check(editor, uiText(u"显示公式"), uiText(u"直接在单元格中显示公式"), &SpreadsheetEditor::showFormulas);
     m_editControls.append(m_gridLines);
     m_editControls.append(m_headings);
 
-    auto *zoom = row(group(page, u"缩放"_s, false));
-    tool(zoom, u"缩放"_s, u"选择预设比例或输入自定义比例"_s,
+    auto *zoom = row(group(page, uiText(u"缩放"), false));
+    tool(zoom, uiText(u"缩放"), uiText(u"选择预设比例或输入自定义比例"),
         [this] { m_editor.zoomDialog(); }, false, u"find", Button::Large);
-    tool(zoom, u"100%"_s, u"恢复到 100% 缩放比例"_s,
+    tool(zoom, u"100%"_s, uiText(u"恢复到 100% 缩放比例"),
         [this] { m_editor.setZoom(100); }, false, u"percent", Button::Large);
-    auto *fit = tool(zoom, u"缩放到选区"_s, u"将所选区域显示在窗口内"_s,
+    auto *fit = tool(zoom, uiText(u"缩放到选区"), uiText(u"将所选区域显示在窗口内"),
         [this] { m_editor.zoomToSelection(); }, false, fitIcon(), Button::Large);
-    fit->setMinimumWidth(100);
+    fit->setMinimumWidth(qMax(100, fit->minimumWidth()));
 
-    auto *window = row(group(page, u"窗口"_s, false));
-    auto *freeze = tool(window, u"冻结窗格"_s, u"保持指定行或列可见"_s, {}, false, u"freeze", Button::Large);
-    freeze->setMinimumWidth(92);
+    auto *window = row(group(page, uiText(u"窗口"), false));
+    auto *freeze = tool(window, uiText(u"冻结窗格"), uiText(u"保持指定行或列可见"), {}, false, u"freeze", Button::Large);
+    freeze->setMinimumWidth(qMax(92, freeze->minimumWidth()));
     m_editControls.append(freeze);
     auto *choices = menu(freeze);
-    m_freezeAction = choices->addAction(icon(u"freeze"), u"冻结窗格"_s, &m_editor, &SpreadsheetEditor::toggleFreeze);
+    m_freezeAction = choices->addAction(icon(u"freeze"), uiText(u"冻结窗格"), &m_editor, &SpreadsheetEditor::toggleFreeze);
     choices->addSeparator();
-    choices->addAction(icon(u"valignTop"), u"冻结首行"_s, this, [this] { m_editor.setFrozenPanes({1, 0}); });
-    choices->addAction(icon(u"alignLeft"), u"冻结首列"_s, this, [this] { m_editor.setFrozenPanes({0, 1}); });
+    choices->addAction(icon(u"valignTop"), uiText(u"冻结首行"), this, [this] { m_editor.setFrozenPanes({1, 0}); });
+    choices->addAction(icon(u"alignLeft"), uiText(u"冻结首列"), this, [this] { m_editor.setFrozenPanes({0, 1}); });
 }
 
 void Ribbon::syncView()
@@ -79,7 +80,7 @@ void Ribbon::syncView()
     m_headings->setChecked(sheet.headings);
     m_formulaBar->setChecked(m_editor.formulaBarVisible());
     m_viewFormulas->setChecked(sheet.showFormulas);
-    m_freezeAction->setText(sheet.freeze == Address{0, 0} ? u"冻结窗格"_s : u"取消冻结窗格"_s);
+    m_freezeAction->setText(sheet.freeze == Address{0, 0} ? uiText(u"冻结窗格") : uiText(u"取消冻结窗格"));
 }
 
 }

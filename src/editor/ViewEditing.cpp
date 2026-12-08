@@ -1,4 +1,5 @@
 #include "editor/SpreadsheetEditor.h"
+#include "ui/UiLanguage.h"
 #include "editor/SheetModel.h"
 #include "editor/SheetView.h"
 
@@ -45,7 +46,7 @@ void SpreadsheetEditor::setGridLines(bool show)
     finishEditing();
     auto next = m_book;
     next.sheets[next.active].gridLines = show;
-    pushWorkbook(u"切换网格线"_s, std::move(next));
+    pushWorkbook(uiText(u"切换网格线"), std::move(next));
 }
 
 void SpreadsheetEditor::setHeadings(bool show)
@@ -55,7 +56,7 @@ void SpreadsheetEditor::setHeadings(bool show)
     finishEditing();
     auto next = m_book;
     next.sheets[next.active].headings = show;
-    pushWorkbook(u"切换行列标题"_s, std::move(next));
+    pushWorkbook(uiText(u"切换行列标题"), std::move(next));
 }
 
 bool SpreadsheetEditor::formulaBarVisible() const
@@ -92,7 +93,7 @@ void SpreadsheetEditor::showFormulas(bool show)
     }
     auto next = m_book;
     next.sheets[next.active].showFormulas = show;
-    pushWorkbook(u"切换公式显示"_s, std::move(next));
+    pushWorkbook(uiText(u"切换公式显示"), std::move(next));
 }
 
 void SpreadsheetEditor::toggleFreeze()
@@ -102,7 +103,7 @@ void SpreadsheetEditor::toggleFreeze()
     } else if (const auto at = m_view->currentAddress(); at.isValid() && at != Address{0, 0}) {
         setFrozenPanes(at);
     } else if (!m_book.protectedDocument) {
-        emit notice(u"选择冻结区域右下方的第一个单元格。"_s);
+        emit notice(uiText(u"选择冻结区域右下方的第一个单元格。"));
     }
 }
 
@@ -113,7 +114,7 @@ void SpreadsheetEditor::setFrozenPanes(Address split)
     finishEditing();
     auto next = m_book;
     next.sheets[next.active].freeze = split;
-    pushWorkbook(split == Address{0, 0} ? u"取消冻结窗格"_s : u"冻结窗格"_s, std::move(next));
+    pushWorkbook(split == Address{0, 0} ? uiText(u"取消冻结窗格") : uiText(u"冻结窗格"), std::move(next));
     focusGrid();
 }
 
@@ -183,9 +184,9 @@ void SpreadsheetEditor::zoomDialog()
 {
     finishEditing();
     QDialog dialog(this);
-    dialog.setWindowTitle(u"缩放"_s);
+    dialog.setWindowTitle(uiText(u"缩放"));
     auto *layout = new QVBoxLayout(&dialog);
-    auto *choices = new QGroupBox(u"缩放比例"_s, &dialog);
+    auto *choices = new QGroupBox(uiText(u"缩放比例"), &dialog);
     auto *options = new QGridLayout(choices);
     auto *modes = new QButtonGroup(choices);
     const int current = sheet().zoom;
@@ -199,15 +200,15 @@ void SpreadsheetEditor::zoomDialog()
     }
     constexpr int Fit = 1;
     constexpr int Custom = 2;
-    auto *fit = new QRadioButton(u"缩放到选区"_s, choices);
+    auto *fit = new QRadioButton(uiText(u"缩放到选区"), choices);
     modes->addButton(fit, Fit);
     options->addWidget(fit, 2, 0, 1, 3);
-    auto *custom = new QRadioButton(u"自定义"_s, choices);
+    auto *custom = new QRadioButton(uiText(u"自定义"), choices);
     modes->addButton(custom, Custom);
     options->addWidget(custom, 3, 0);
     auto *value = new QSpinBox(choices);
     value->setObjectName(u"viewZoomPercent"_s);
-    value->setAccessibleName(u"自定义缩放比例"_s);
+    value->setAccessibleName(uiText(u"自定义缩放比例"));
     value->setRange(MinSheetZoom, MaxSheetZoom);
     value->setSuffix(u"%"_s);
     value->setValue(current);

@@ -1,4 +1,5 @@
 #include "ui/ribbon/BorderMenus.h"
+#include "ui/UiLanguage.h"
 #include "ui/ribbon/ColorMenus.h"
 #include "ui/ribbon/RibbonWidgets.h"
 #include "editor/BorderPen.h"
@@ -151,33 +152,33 @@ QIcon colorIcon(QColor color)
 void moreBorders(QWidget *parent, Editor &editor, Border current)
 {
     QDialog dialog(parent);
-    dialog.setWindowTitle(u"更多边框"_s);
+    dialog.setWindowTitle(uiText(u"更多边框"));
     auto *layout = new QFormLayout(&dialog);
     auto *line = new QComboBox(&dialog);
     line->setIconSize(QSize(30, 16));
     for (const auto &[code, label] : BorderLines)
-        line->addItem(lineIcon(code), label.toString(), code.toString());
+        line->addItem(lineIcon(code), uiText(label), code.toString());
     line->setCurrentIndex(qMax(0, line->findData(current.line)));
-    layout->addRow(u"线型"_s, line);
+    layout->addRow(uiText(u"线型"), line);
     auto *color = new QToolButton(&dialog);
-    color->setText(u"选择颜色"_s);
+    color->setText(uiText(u"选择颜色"));
     color->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     color->setIcon(colorIcon(current.color));
     populateColors(*menu(color), {}, [&current] { return current.color; }, [&current, color](QColor chosen) {
         current.color = chosen;
         color->setIcon(colorIcon(chosen));
     });
-    layout->addRow(u"线条颜色"_s, color);
+    layout->addRow(uiText(u"线条颜色"), color);
     auto *sides = new QGridLayout;
     QList<QCheckBox *> boxes;
-    for (const auto name : {u"上框线", u"右框线", u"下框线", u"左框线",
-                            u"内部横线", u"内部竖线", u"向下对角线", u"向上对角线"}) {
-        auto *box = new QCheckBox(QString(name), &dialog);
+    for (const auto name : {uiTextView(u"上框线"), uiTextView(u"右框线"), uiTextView(u"下框线"), uiTextView(u"左框线"),
+                            uiTextView(u"内部横线"), uiTextView(u"内部竖线"), uiTextView(u"向下对角线"), uiTextView(u"向上对角线")}) {
+        auto *box = new QCheckBox(name.toString(), &dialog);
         sides->addWidget(box, boxes.size() / 2, boxes.size() % 2);
         boxes.append(box);
     }
     layout->addRow(sides);
-    auto *erase = new QCheckBox(u"移除勾选的框线"_s, &dialog);
+    auto *erase = new QCheckBox(uiText(u"移除勾选的框线"), &dialog);
     layout->addRow(erase);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -204,7 +205,7 @@ void configureBorderMenu(QToolButton &button, Editor &editor)
     popup->setMinimumWidth(254);
 
     auto line = std::make_shared<Border>(Border{u"thin"_s, QColor(u"#344c43"_s)});
-    auto last = std::make_shared<Preset>(Preset{u"所有框线", Mode::All, {}, {}});
+    auto last = std::make_shared<Preset>(Preset{uiTextView(u"所有框线"), Mode::All, {}, {}});
     const auto apply = [&editor, line](const Preset &preset) {
         auto primary = *line;
         if (!preset.primary.isEmpty())
@@ -215,7 +216,7 @@ void configureBorderMenu(QToolButton &button, Editor &editor)
     };
     const auto updateButton = [&button](const Preset &preset, const QIcon &icon) {
         button.setIcon(icon);
-        button.setToolTip(u"应用%1"_s.arg(preset.label));
+        button.setToolTip(uiText(u"应用%1").arg(uiTextView(preset.label)));
     };
     const auto all = presetIcon(*last);
     updateButton(*last, all);
@@ -223,7 +224,7 @@ void configureBorderMenu(QToolButton &button, Editor &editor)
     for (const auto &group : PresetGroups) {
         for (const auto &preset : group) {
             const auto preview = presetIcon(preset);
-            popup->addAction(preview, preset.label.toString(), popup, [last, preset, preview, apply, updateButton] {
+            popup->addAction(preview, uiText(preset.label), popup, [last, preset, preview, apply, updateButton] {
                 *last = preset;
                 updateButton(preset, preview);
                 apply(preset);
@@ -232,8 +233,8 @@ void configureBorderMenu(QToolButton &button, Editor &editor)
         popup->addSeparator();
     }
 
-    for (const auto &[label, tool] : {std::pair{u"绘制边框", Tool::Draw}, {u"绘制边框网格", Tool::Grid},
-                                     {u"擦除边框", Tool::Erase}}) {
+    for (const auto &[label, tool] : {std::pair{uiTextView(u"绘制边框"), Tool::Draw}, {uiTextView(u"绘制边框网格"), Tool::Grid},
+                                     {uiTextView(u"擦除边框"), Tool::Erase}}) {
         auto *action = popup->addAction(toolIcon(tool), QString(label), popup, [&editor, line, tool] {
             editor.finishEditing();
             editor.setBorderTool(editor.borderTool() == tool ? Tool::None : tool, *line);
@@ -250,18 +251,18 @@ void configureBorderMenu(QToolButton &button, Editor &editor)
         if (tool == Tool::Draw || tool == Tool::Grid)
             editor.setBorderTool(tool, *line);
     };
-    auto *colors = popup->addMenu(colorIcon(line->color), u"线条颜色"_s);
+    auto *colors = popup->addMenu(colorIcon(line->color), uiText(u"线条颜色"));
     populateColors(*colors, {}, [line] { return line->color; }, [line, colors, updateActiveTool](QColor color) {
         line->color = color;
         colors->setIcon(colorIcon(color));
         updateActiveTool();
     });
-    auto *types = popup->addMenu(lineIcon(line->line), u"线型"_s);
+    auto *types = popup->addMenu(lineIcon(line->line), uiText(u"线型"));
     types->setProperty("ribbonWideIcons", true);
     types->setStyle(popupStyle());
     for (const auto &[code, label] : BorderLines) {
         const auto preview = lineIcon(code);
-        auto *action = types->addAction(preview, label.toString(), types, [line, code, preview, types, updateActiveTool] {
+        auto *action = types->addAction(preview, uiText(label), types, [line, code, preview, types, updateActiveTool] {
             line->line = code.toString();
             types->setIcon(preview);
             updateActiveTool();
@@ -272,7 +273,7 @@ void configureBorderMenu(QToolButton &button, Editor &editor)
         });
     }
     popup->addSeparator();
-    popup->addAction(all, u"更多边框…"_s, popup, [&button, &editor, line] {
+    popup->addAction(all, uiText(u"更多边框…"), popup, [&button, &editor, line] {
         moreBorders(button.window(), editor, *line);
         editor.focusGrid();
     });

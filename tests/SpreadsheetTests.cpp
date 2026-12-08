@@ -11,6 +11,8 @@
 #include "model/CellInput.h"
 #include "model/NumberFormat.h"
 #include "ui/ribbon/ChoiceMenus.h"
+#include "ui/UiLanguage.h"
+#include "formula/FunctionCatalog.h"
 #include "ui/window/MainWindow.h"
 
 #include <QHeaderView>
@@ -2902,6 +2904,59 @@ void SpreadsheetTests::sheetTabLabels()
     QCOMPARE(editor.workbook().sheets.at(editor.workbook().active).name, eleven);
     tabs->setCurrentIndex(2);
     QCOMPARE(editor.workbook().sheets.at(editor.workbook().active).name, unicode);
+}
+
+void SpreadsheetTests::bilingualInterface()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto originalFormat = QSettings::defaultFormat();
+    const auto originalOrganization = QCoreApplication::organizationName();
+    const auto originalLanguage = uiLanguage();
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
+    QCoreApplication::setOrganizationName(u"HumpSpreadsheetLanguageTest"_s);
+    const auto restore = qScopeGuard([&] {
+        setUiLanguage(originalLanguage);
+        QSettings::setDefaultFormat(originalFormat);
+        QCoreApplication::setOrganizationName(originalOrganization);
+    });
+    saveUiLanguagePreference(UiLanguage::English);
+    setUiLanguage(preferredUiLanguage());
+    QCOMPARE(uiLanguage(), UiLanguage::English);
+    {
+        MainWindow window;
+        auto *editor = window.findChild<SpreadsheetEditor *>();
+        auto *ribbon = window.findChild<QTabBar *>(u"ribbonTabs"_s);
+        auto *languages = window.findChild<QMenu *>(u"languageMenu"_s);
+        QVERIFY(editor && ribbon && languages);
+        QCOMPARE(languages->title(), u"Language"_s);
+        QCOMPARE(ribbon->tabText(0), u"Home"_s);
+        QCOMPARE(ribbon->tabText(2), u"Formulas"_s);
+        QCOMPARE(ribbon->tabText(3), u"Data"_s);
+        QCOMPARE(ribbon->tabText(4), u"View"_s);
+        QCOMPARE(languages->actions().size(), 2);
+        QVERIFY(languages->actions().last()->isChecked());
+        QCOMPARE(functionInfo(u"SUM")->description, u"Calculates the sum");
+        QCOMPARE(chartKindName(ChartKind::Line), u"Line Chart");
+        const auto protectedBook = window.findChild<QLabel *>(u"compatibilityNotice"_s);
+        QVERIFY(protectedBook);
+        auto book = Workbook::blank();
+        enter(book, 0, u"A1", u"中文工作簿"_s);
+        enter(book, 0, u"B1", u"=SUM(2,3)"_s);
+        book.protectedDocument = true;
+        editor->setWorkbook(book);
+        QVERIFY(protectedBook->text().contains(u"read-only mode"));
+        QCOMPARE(editor->workbook().sheets.first().cell({0, 0}).value, Value::string(u"中文工作簿"_s));
+        QCOMPARE(result(editor->workbook(), editor->results(), 0, u"B1"), Value::numeric(5));
+    }
+    saveUiLanguagePreference(UiLanguage::SimplifiedChinese);
+    setUiLanguage(preferredUiLanguage());
+    MainWindow window;
+    QCOMPARE(window.findChild<QMenu *>(u"languageMenu"_s)->title(), u"语言"_s);
+    QCOMPARE(window.findChild<QTabBar *>(u"ribbonTabs"_s)->tabText(0), u"开始"_s);
+    QCOMPARE(functionInfo(u"SUM")->description, u"计算总和");
+    QCOMPARE(chartKindName(ChartKind::Line), u"折线图");
 }
 
 QTEST_MAIN(SpreadsheetTests)

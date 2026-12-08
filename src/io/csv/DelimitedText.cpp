@@ -1,4 +1,5 @@
 #include "io/csv/DelimitedText.h"
+#include "ui/UiLanguage.h"
 #include "model/CellInput.h"
 #include <QFile>
 #include <QStringDecoder>
@@ -54,20 +55,20 @@ bool parseDelimited(QStringView text, QChar delimiter, TextRows &rows, QString &
             field += letter;
         }
         if (!ok) {
-            error = u"文本数据超过可导入的行数、列数或单元格数量。"_s;
+            error = uiText(u"文本数据超过可导入的行数、列数或单元格数量。");
             return false;
         }
         if (field.size() > MaxCellText) {
-            error = u"数据中有单元格超过 32,767 个字符。"_s;
+            error = uiText(u"数据中有单元格超过 32,767 个字符。");
             return false;
         }
     }
     if (quoted) {
-        error = u"文本数据中有未闭合的引号。"_s;
+        error = uiText(u"文本数据中有未闭合的引号。");
         return false;
     }
     if ((fieldStarted || !row.isEmpty()) && !appendRow()) {
-        error = u"文本数据超过可导入的行数、列数或单元格数量。"_s;
+        error = uiText(u"文本数据超过可导入的行数、列数或单元格数量。");
         return false;
     }
     rows = std::move(result);
@@ -98,14 +99,14 @@ bool readCsv(const QString &path, Workbook &book, QString &error)
     constexpr qint64 limit = 64 * 1024 * 1024;
     const auto bytes = file.read(limit + 1);
     if (file.error() != QFileDevice::NoError || bytes.size() > limit) {
-        error = u"CSV 文件无法完整读取或超过 64 MB。"_s;
+        error = uiText(u"CSV 文件无法完整读取或超过 64 MB。");
         return false;
     }
     const auto encoding = QStringConverter::encodingForData(bytes).value_or(QStringConverter::Utf8);
     QStringDecoder decoder(encoding);
     const QString text = decoder(bytes);
     if (decoder.hasError()) {
-        error = u"CSV 文本编码无效，请使用 UTF-8 或带 BOM 的 Unicode 编码。"_s;
+        error = uiText(u"CSV 文本编码无效，请使用 UTF-8 或带 BOM 的 Unicode 编码。");
         return false;
     }
     TextRows rows;

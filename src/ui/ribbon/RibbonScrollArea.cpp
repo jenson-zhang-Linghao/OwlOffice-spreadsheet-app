@@ -1,4 +1,5 @@
 #include "ui/ribbon/RibbonScrollArea.h"
+#include "ui/UiLanguage.h"
 
 #include <QScrollBar>
 #include <QToolButton>
@@ -21,7 +22,7 @@ RibbonScrollArea::RibbonScrollArea()
         button->setObjectName(forward ? u"ribbonScrollRight"_s : u"ribbonScrollLeft"_s);
         button->setProperty("ribbonScrollArrow", true);
         button->setArrowType(forward ? Qt::RightArrow : Qt::LeftArrow);
-        button->setAccessibleName(forward ? u"向右查看更多工具"_s : u"向左查看更多工具"_s);
+        button->setAccessibleName(forward ? hump::uiText(u"向右查看更多工具") : hump::uiText(u"向左查看更多工具"));
         button->setToolTip(button->accessibleName());
         button->setFixedSize(18, 34);
         button->setAutoRepeat(true);

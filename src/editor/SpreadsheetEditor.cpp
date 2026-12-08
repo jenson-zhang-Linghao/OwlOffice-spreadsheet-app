@@ -1,4 +1,5 @@
 #include "editor/SpreadsheetEditor.h"
+#include "ui/UiLanguage.h"
 #include "editor/SheetModel.h"
 #include "editor/SheetView.h"
 #include "formula/References.h"
@@ -95,20 +96,20 @@ SpreadsheetEditor::SpreadsheetEditor(QWidget *parent)
     formulaLayout->setContentsMargins(12, 6, 12, 6);
     formulaLayout->setSpacing(7);
     m_name->setObjectName(u"nameBox"_s);
-    m_name->setAccessibleName(u"名称框"_s);
-    m_name->setToolTip(u"输入单元格或区域地址，例如 B3 或 B3:D8"_s);
+    m_name->setAccessibleName(uiText(u"名称框"));
+    m_name->setToolTip(uiText(u"输入单元格或区域地址，例如 B3 或 B3:D8"));
     m_name->setFixedWidth(104);
     m_name->setMaxLength(32);
     formulaLayout->addWidget(m_name);
-    auto *apply = button(u"✓"_s, u"确认输入"_s, m_formulaStrip);
-    auto *cancel = button(u"×"_s, u"取消输入"_s, m_formulaStrip);
+    auto *apply = button(u"✓"_s, uiText(u"确认输入"), m_formulaStrip);
+    auto *cancel = button(u"×"_s, uiText(u"取消输入"), m_formulaStrip);
     auto *fx = new QLabel(u"ƒx"_s, m_formulaStrip);
     fx->setObjectName(u"formulaIcon"_s);
     formulaLayout->addWidget(cancel);
     formulaLayout->addWidget(apply);
     formulaLayout->addWidget(fx);
     m_formula->setObjectName(u"formulaInput"_s);
-    m_formula->setAccessibleName(u"公式栏"_s);
+    m_formula->setAccessibleName(uiText(u"公式栏"));
     m_formula->setMaxLength(MaxCellText);
     formulaLayout->addWidget(m_formula, 1);
     layout->addWidget(m_formulaStrip);
@@ -120,15 +121,15 @@ SpreadsheetEditor::SpreadsheetEditor(QWidget *parent)
     sheetLayout->setContentsMargins(10, 0, 10, 0);
     sheetLayout->setSpacing(6);
     m_tabs->setObjectName(u"sheetTabs"_s);
-    m_tabs->setAccessibleName(u"工作表页签"_s);
+    m_tabs->setAccessibleName(uiText(u"工作表页签"));
     m_tabs->setDrawBase(false);
     m_tabs->setExpanding(false);
     m_tabs->setElideMode(Qt::ElideNone);
     m_tabs->setUsesScrollButtons(true);
     m_tabs->installEventFilter(this);
     m_tabs->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    auto *allSheets = button(u"▤"_s, u"切换工作表"_s, sheetStrip);
-    auto *add = button(u"＋"_s, u"新增工作表"_s, sheetStrip);
+    auto *allSheets = button(u"▤"_s, uiText(u"切换工作表"), sheetStrip);
+    auto *add = button(u"＋"_s, uiText(u"新增工作表"), sheetStrip);
     m_addSheet = add;
     sheetLayout->addWidget(allSheets);
     sheetLayout->addWidget(m_tabs);
@@ -142,12 +143,12 @@ SpreadsheetEditor::SpreadsheetEditor(QWidget *parent)
     statusLayout->setContentsMargins(13, 1, 13, 1);
     statusLayout->setSpacing(10);
     statusLayout->addWidget(m_stats, 1);
-    auto *minus = button(u"−"_s, u"缩小"_s, status);
-    auto *plus = button(u"＋"_s, u"放大"_s, status);
-    m_zoomText = button({}, u"设置工作表缩放比例"_s, status);
+    auto *minus = button(u"−"_s, uiText(u"缩小"), status);
+    auto *plus = button(u"＋"_s, uiText(u"放大"), status);
+    m_zoomText = button({}, uiText(u"设置工作表缩放比例"), status);
     m_zoomText->setObjectName(u"sheetZoomButton"_s);
     m_zoomText->setFocusPolicy(Qt::TabFocus);
-    m_zoom->setAccessibleName(u"工作表缩放"_s);
+    m_zoom->setAccessibleName(uiText(u"工作表缩放"));
     m_zoom->setRange(MinSheetZoom, MaxSheetZoom);
     m_zoom->setFixedWidth(115);
     m_zoom->setSingleStep(5);
@@ -312,11 +313,11 @@ void SpreadsheetEditor::editCell(Address address, const QString &text)
             auto &target = nextBook.sheets[nextBook.active];
             target.setCell(address, next);
             target.rowHeights.insert(address.row, height);
-            pushWorkbook(u"编辑单元格"_s, std::move(nextBook));
+            pushWorkbook(uiText(u"编辑单元格"), std::move(nextBook));
             return;
         }
     }
-    pushChanges(u"编辑单元格"_s, {{address, previous, next}});
+    pushChanges(uiText(u"编辑单元格"), {{address, previous, next}});
 }
 
 void SpreadsheetEditor::commitFormula()
@@ -452,11 +453,11 @@ void SpreadsheetEditor::updateSelection()
             });
         }
     }
-    QString status = m_book.protectedDocument ? u"只读"_s : address.name();
+    QString status = m_book.protectedDocument ? uiText(u"只读") : address.name();
     if (count)
-        status += u"    计数 %1"_s.arg(count);
+        status += uiText(u"    计数 %1").arg(count);
     if (numberCount)
-        status += u"    平均值 %1    求和 %2"_s.arg(QString::number(sum / numberCount, 'g', 10),
+        status += uiText(u"    平均值 %1    求和 %2").arg(QString::number(sum / numberCount, 'g', 10),
                                                    QString::number(sum, 'g', 10));
     m_stats->setText(status);
     emit selectionUpdated();
@@ -500,7 +501,7 @@ void SpreadsheetEditor::copy(bool cut)
     finishEditing();
     const auto range = selection();
     if (!range.isValid() || range.size() > EditLimit) {
-        emit notice(u"请选择一个连续区域，最多复制 200,000 个单元格。"_s);
+        emit notice(uiText(u"请选择一个连续区域，最多复制 200,000 个单元格。"));
         return;
     }
     TextRows rows;
@@ -546,7 +547,7 @@ void SpreadsheetEditor::pasteSpecial(PasteMode mode)
         return;
     const bool internal = mode != PasteMode::Text && hasClipboardRange();
     if (!internal && (mode == PasteMode::Formulas || mode == PasteMode::Format)) {
-        emit notice(u"请先在当前应用中复制单元格。"_s);
+        emit notice(uiText(u"请先在当前应用中复制单元格。"));
         return;
     }
     TextRows rows;
@@ -570,11 +571,11 @@ void SpreadsheetEditor::pasteSpecial(PasteMode mode)
         return;
     const Range target{address, {address.row + height - 1, address.column + width - 1}};
     if (!target.isValid()) {
-        emit notice(u"粘贴区域超出工作表范围。"_s);
+        emit notice(uiText(u"粘贴区域超出工作表范围。"));
         return;
     }
     if (target.size() > 1 && sheet().intersectsMerge(target)) {
-        emit notice(u"粘贴区域包含合并单元格。请先拆分合并区域。"_s);
+        emit notice(uiText(u"粘贴区域包含合并单元格。请先拆分合并区域。"));
         return;
     }
     QList<CellChange> changes;
@@ -617,7 +618,7 @@ void SpreadsheetEditor::pasteSpecial(PasteMode mode)
             changes.append({to, before, after});
         }
     }
-    pushChanges(u"粘贴"_s, std::move(changes));
+    pushChanges(uiText(u"粘贴"), std::move(changes));
     m_view->selectRange(target);
 }
 
@@ -667,11 +668,11 @@ void SpreadsheetEditor::clear(ClearMode mode)
             target.conditionalFormats = rules;
             for (auto &change : changes)
                 target.setCell(change.address, std::move(change.next));
-            pushWorkbook(u"清除单元格"_s, std::move(next));
+            pushWorkbook(uiText(u"清除单元格"), std::move(next));
             return;
         }
     }
-    pushChanges(u"清除单元格"_s, std::move(changes));
+    pushChanges(uiText(u"清除单元格"), std::move(changes));
 }
 
 void SpreadsheetEditor::format(const QString &label, const std::function<void(CellStyle &)> &change)
@@ -689,7 +690,7 @@ void SpreadsheetEditor::format(const QString &label, const std::function<void(Ce
         count += range.size();
     }
     if (!count || count > EditLimit) {
-        emit notice(u"最多可设置 200,000 个单元格的格式。"_s);
+        emit notice(uiText(u"最多可设置 200,000 个单元格的格式。"));
         return;
     }
     QHash<int, int> formatted;
@@ -756,7 +757,7 @@ void SpreadsheetEditor::mergeCells(bool center, bool across)
     if (range.size() < 2)
         return;
     if (range.size() > EditLimit) {
-        emit notice(u"合并区域过大。"_s);
+        emit notice(uiText(u"合并区域过大。"));
         return;
     }
     if (across && range.first.column == range.last.column)
@@ -775,10 +776,10 @@ void SpreadsheetEditor::mergeCells(bool center, bool across)
             }
             return true;
         case Sheet::MergeResult::Overlap:
-            emit notice(u"选区包含已有的合并区域。"_s);
+            emit notice(uiText(u"选区包含已有的合并区域。"));
             return false;
         case Sheet::MergeResult::Occupied:
-            emit notice(u"请先清空选区内左上角以外的内容，再合并单元格。"_s);
+            emit notice(uiText(u"请先清空选区内左上角以外的内容，再合并单元格。"));
             return false;
         case Sheet::MergeResult::InvalidRange:
             return false;
@@ -793,7 +794,7 @@ void SpreadsheetEditor::mergeCells(bool center, bool across)
     } else if (!combine(range)) {
         return;
     }
-    pushWorkbook(u"合并单元格"_s, std::move(next));
+    pushWorkbook(uiText(u"合并单元格"), std::move(next));
 }
 
 void SpreadsheetEditor::unmergeSelection()
@@ -806,7 +807,7 @@ void SpreadsheetEditor::unmergeSelection()
         return;
     auto next = m_book;
     if (next.sheets[next.active].unmerge(range))
-        pushWorkbook(u"拆分单元格"_s, std::move(next));
+        pushWorkbook(uiText(u"拆分单元格"), std::move(next));
 }
 
 void SpreadsheetEditor::fillDown()
@@ -842,21 +843,21 @@ void SpreadsheetEditor::sortSelection(bool descending)
     finishEditing();
     const auto range = sortRange();
     if (!range.isValid()) {
-        emit notice(u"请选择要排序的连续数据区域。"_s);
+        emit notice(uiText(u"请选择要排序的连续数据区域。"));
         return;
     }
     const int column = qBound(range.first.column, m_view->currentAddress().column, range.last.column);
-    sortRows(range, {{column, descending}}, descending ? u"降序排序"_s : u"升序排序"_s);
+    sortRows(range, {{column, descending}}, descending ? uiText(u"降序排序") : uiText(u"升序排序"));
 }
 
 void SpreadsheetEditor::sortRows(Range range, const QList<std::pair<int, bool>> &keys, const QString &label)
 {
     if (!range.isValid() || range.size() > EditLimit || range.first.row == range.last.row) {
-        emit notice(u"请选择要排序的连续数据区域，表头可留在选区外。"_s);
+        emit notice(uiText(u"请选择要排序的连续数据区域，表头可留在选区外。"));
         return;
     }
     if (sheet().intersectsMerge(range)) {
-        emit notice(u"排序区域包含合并单元格。"_s);
+        emit notice(uiText(u"排序区域包含合并单元格。"));
         return;
     }
     struct Row { int index; QList<Value> values; };
@@ -921,13 +922,13 @@ void SpreadsheetEditor::changeAxis(bool rows, bool insert)
     auto next = m_book;
     switch (next.shiftSheet(next.active, axis, first, insert ? count : -count)) {
     case Sheet::ShiftResult::Changed:
-        pushWorkbook(insert ? rows ? u"插入行"_s : u"插入列"_s : rows ? u"删除行"_s : u"删除列"_s, std::move(next));
+        pushWorkbook(insert ? rows ? uiText(u"插入行") : uiText(u"插入列") : rows ? uiText(u"删除行") : uiText(u"删除列"), std::move(next));
         break;
     case Sheet::ShiftResult::WouldOverflow:
-        emit notice(u"插入会把已有数据或格式移出工作表。"_s);
+        emit notice(uiText(u"插入会把已有数据或格式移出工作表。"));
         break;
     case Sheet::ShiftResult::InvalidRange:
-        emit notice(u"请选择工作表中的部分行或列。"_s);
+        emit notice(uiText(u"请选择工作表中的部分行或列。"));
         break;
     case Sheet::ShiftResult::ReadOnly:
         break;
@@ -943,15 +944,15 @@ void SpreadsheetEditor::hideAxis(bool rows, bool hidden)
     const auto axis = rows ? Sheet::Axis::Row : Sheet::Axis::Column;
     const auto [first, last] = visibilitySpan(rows, range, hidden);
     if (hidden && qint64(last) - first + 1 > EditLimit) {
-        emit notice(u"请选择需要隐藏的部分行或列。"_s);
+        emit notice(uiText(u"请选择需要隐藏的部分行或列。"));
         return;
     }
     auto next = m_book;
     const auto result = next.sheets[next.active].setHidden(axis, first, last, hidden);
     if (result == Sheet::VisibilityResult::WouldHideAll)
-        emit notice(u"工作表需要保留至少一行和一列可见。"_s);
+        emit notice(uiText(u"工作表需要保留至少一行和一列可见。"));
     if (result == Sheet::VisibilityResult::Changed)
-        pushWorkbook(hidden ? u"隐藏行列"_s : u"取消隐藏行列"_s, std::move(next));
+        pushWorkbook(hidden ? uiText(u"隐藏行列") : uiText(u"取消隐藏行列"), std::move(next));
 }
 
 void SpreadsheetEditor::addSheet()
@@ -961,7 +962,7 @@ void SpreadsheetEditor::addSheet()
     finishEditing();
     auto next = m_book;
     if (next.addSheet() >= 0)
-        pushWorkbook(u"新增工作表"_s, std::move(next));
+        pushWorkbook(uiText(u"新增工作表"), std::move(next));
 }
 
 void SpreadsheetEditor::renameSheet()
@@ -971,7 +972,7 @@ void SpreadsheetEditor::renameSheet()
     finishEditing();
     const auto old = sheet().name;
     bool accepted = false;
-    const auto name = QInputDialog::getText(this, u"重命名工作表"_s, u"工作表名称"_s,
+    const auto name = QInputDialog::getText(this, uiText(u"重命名工作表"), uiText(u"工作表名称"),
                                            QLineEdit::Normal, old, &accepted).trimmed();
     if (!accepted || old == name)
         return;
@@ -985,7 +986,7 @@ void SpreadsheetEditor::renameSheet()
         return;
     capturePosition();
     m_positions.insert(name, m_positions.value(old));
-    pushWorkbook(u"重命名工作表"_s, std::move(next));
+    pushWorkbook(uiText(u"重命名工作表"), std::move(next));
 }
 
 void SpreadsheetEditor::deleteSheet()
@@ -995,9 +996,9 @@ void SpreadsheetEditor::deleteSheet()
     finishEditing();
     auto next = m_book;
     if (next.deleteSheet(next.active))
-        pushWorkbook(u"删除工作表"_s, std::move(next));
+        pushWorkbook(uiText(u"删除工作表"), std::move(next));
     else
-        emit notice(u"工作簿需要保留至少一张可见工作表。"_s);
+        emit notice(uiText(u"工作簿需要保留至少一张可见工作表。"));
 }
 
 void SpreadsheetEditor::moveSheet(int direction)
@@ -1012,7 +1013,7 @@ void SpreadsheetEditor::moveSheet(int direction)
     while (target >= 0 && target < next.sheets.size() && next.sheets.at(target).visibility != Sheet::Visible)
         target += direction;
     if (next.moveSheet(next.active, target))
-        pushWorkbook(u"移动工作表"_s, std::move(next));
+        pushWorkbook(uiText(u"移动工作表"), std::move(next));
 }
 
 void SpreadsheetEditor::hideSheet()
@@ -1022,9 +1023,9 @@ void SpreadsheetEditor::hideSheet()
     finishEditing();
     auto next = m_book;
     if (next.setSheetVisibility(next.active, Sheet::Hidden))
-        pushWorkbook(u"隐藏工作表"_s, std::move(next));
+        pushWorkbook(uiText(u"隐藏工作表"), std::move(next));
     else
-        emit notice(u"工作簿需要保留至少一张可见工作表。"_s);
+        emit notice(uiText(u"工作簿需要保留至少一张可见工作表。"));
 }
 
 void SpreadsheetEditor::unhideSheet()
@@ -1037,11 +1038,11 @@ void SpreadsheetEditor::unhideSheet()
             names.append(sheet.name);
     }
     if (names.isEmpty()) {
-        emit notice(u"没有可恢复的隐藏工作表。"_s);
+        emit notice(uiText(u"没有可恢复的隐藏工作表。"));
         return;
     }
     bool ok = false;
-    const auto name = QInputDialog::getItem(this, u"取消隐藏工作表"_s, u"工作表"_s, names, 0, false, &ok);
+    const auto name = QInputDialog::getItem(this, uiText(u"取消隐藏工作表"), uiText(u"工作表"), names, 0, false, &ok);
     if (!ok)
         return;
     finishEditing();
@@ -1049,7 +1050,7 @@ void SpreadsheetEditor::unhideSheet()
     const int index = next.sheetIndex(name);
     if (next.setSheetVisibility(index, Sheet::Visible)) {
         next.setActiveSheet(index);
-        pushWorkbook(u"取消隐藏工作表"_s, std::move(next));
+        pushWorkbook(uiText(u"取消隐藏工作表"), std::move(next));
     }
 }
 
@@ -1060,7 +1061,7 @@ void SpreadsheetEditor::recalculate()
     updateFilteredRows();
     m_model->refresh();
     updateSelection();
-    emit notice(u"工作簿已重算。"_s);
+    emit notice(uiText(u"工作簿已重算。"));
 }
 
 void SpreadsheetEditor::queueSize(bool rows, int index, int size)
@@ -1090,7 +1091,7 @@ void SpreadsheetEditor::flushSizes()
     auto &target = next.sheets[next.active];
     target.rowHeights.insert(std::exchange(m_pendingRows, {}));
     target.columnWidths.insert(std::exchange(m_pendingColumns, {}));
-    pushWorkbook(u"设置行高或列宽"_s, std::move(next));
+    pushWorkbook(uiText(u"设置行高或列宽"), std::move(next));
 }
 
 void SpreadsheetEditor::goTo(const QString &reference)
@@ -1098,7 +1099,7 @@ void SpreadsheetEditor::goTo(const QString &reference)
     finishEditing();
     const auto range = Range::parse(reference.trimmed());
     if (!range.isValid()) {
-        emit notice(u"请输入有效的单元格地址，例如 B3 或 A1:C8。"_s);
+        emit notice(uiText(u"请输入有效的单元格地址，例如 B3 或 A1:C8。"));
         return;
     }
     m_view->selectRange(range);
@@ -1116,27 +1117,27 @@ void SpreadsheetEditor::findReplace(bool replace)
     finishEditing();
     const bool editable = replace && !m_book.protectedDocument;
     QDialog dialog(this);
-    dialog.setWindowTitle(editable ? u"查找和替换"_s : u"查找"_s);
+    dialog.setWindowTitle(editable ? uiText(u"查找和替换") : uiText(u"查找"));
     auto *layout = new QFormLayout(&dialog);
     auto *query = new QLineEdit(&dialog);
     auto *replacement = new QLineEdit(&dialog);
     auto *scope = new QComboBox(&dialog);
-    scope->addItems({u"当前工作表"_s, u"整个工作簿"_s});
+    scope->addItems({uiText(u"当前工作表"), uiText(u"整个工作簿")});
     auto *source = new QComboBox(&dialog);
-    source->addItems({u"输入内容和公式"_s, u"显示值"_s, u"注释"_s});
-    auto *caseSensitive = new QCheckBox(u"区分大小写"_s, &dialog);
-    auto *whole = new QCheckBox(u"匹配整个单元格"_s, &dialog);
+    source->addItems({uiText(u"输入内容和公式"), uiText(u"显示值"), uiText(u"注释")});
+    auto *caseSensitive = new QCheckBox(uiText(u"区分大小写"), &dialog);
+    auto *whole = new QCheckBox(uiText(u"匹配整个单元格"), &dialog);
     auto *status = new QLabel(&dialog);
-    layout->addRow(u"查找内容"_s, query);
+    layout->addRow(uiText(u"查找内容"), query);
     if (editable)
-        layout->addRow(u"替换为"_s, replacement);
-    layout->addRow(u"范围"_s, scope);
-    layout->addRow(u"查找位置"_s, source);
+        layout->addRow(uiText(u"替换为"), replacement);
+    layout->addRow(uiText(u"范围"), scope);
+    layout->addRow(uiText(u"查找位置"), source);
     layout->addRow(caseSensitive);
     layout->addRow(whole);
     layout->addRow(status);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
-    auto *find = buttons->addButton(u"查找下一处"_s, QDialogButtonBox::ActionRole);
+    auto *find = buttons->addButton(uiText(u"查找下一处"), QDialogButtonBox::ActionRole);
     find->setDefault(true);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     const auto sensitivity = [caseSensitive] { return caseSensitive->isChecked() ? Qt::CaseSensitive : Qt::CaseInsensitive; };
@@ -1192,12 +1193,12 @@ void SpreadsheetEditor::findReplace(bool replace)
     };
     const auto reveal = [&](Match hit) {
         if (hit.sheet < 0) {
-            status->setText(u"没有匹配项。"_s);
+            status->setText(uiText(u"没有匹配项。"));
             return;
         }
         switchSheet(hit.sheet);
         m_view->selectRange({hit.address, hit.address});
-        status->setText(u"找到 %1!%2"_s.arg(sheet().name, hit.address.name()));
+        status->setText(uiText(u"找到 %1!%2").arg(sheet().name, hit.address.name()));
     };
     connect(find, &QPushButton::clicked, &dialog, [&] { reveal(nextMatch()); });
     if (editable) {
@@ -1223,8 +1224,8 @@ void SpreadsheetEditor::findReplace(bool replace)
             }
             return cell;
         };
-        auto *replaceOne = buttons->addButton(u"替换当前项"_s, QDialogButtonBox::ActionRole);
-        auto *replaceAll = buttons->addButton(u"全部替换"_s, QDialogButtonBox::ActionRole);
+        auto *replaceOne = buttons->addButton(uiText(u"替换当前项"), QDialogButtonBox::ActionRole);
+        auto *replaceAll = buttons->addButton(uiText(u"全部替换"), QDialogButtonBox::ActionRole);
         connect(source, &QComboBox::currentIndexChanged, &dialog, [=](int index) {
             replacement->setEnabled(index != 1);
             replaceOne->setEnabled(index != 1);
@@ -1239,8 +1240,8 @@ void SpreadsheetEditor::findReplace(bool replace)
                 return;
             }
             const auto after = changed(m_book, index, address, previous);
-            pushChanges(u"替换单元格"_s, {{address, previous, after}});
-            status->setText(u"已替换 %1。"_s.arg(address.name()));
+            pushChanges(uiText(u"替换单元格"), {{address, previous, after}});
+            status->setText(uiText(u"已替换 %1。").arg(address.name()));
         });
         connect(replaceAll, &QPushButton::clicked, &dialog, [&, this] {
             if (query->text().isEmpty())
@@ -1263,8 +1264,8 @@ void SpreadsheetEditor::findReplace(bool replace)
                 }
             }
             if (count)
-                pushWorkbook(u"全部替换"_s, std::move(next));
-            status->setText(u"已替换 %1 个单元格。"_s.arg(count));
+                pushWorkbook(uiText(u"全部替换"), std::move(next));
+            status->setText(uiText(u"已替换 %1 个单元格。").arg(count));
         });
     }
     layout->addRow(buttons);

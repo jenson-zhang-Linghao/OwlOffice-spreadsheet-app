@@ -7,6 +7,7 @@ set(QT_I18N_SOURCE_LANGUAGE zh-Hans)
 qt_standard_project_setup()
 
 add_library(hump_spreadsheet_core STATIC
+    src/ui/UiLanguage.cpp
     src/model/CellAddress.cpp
     src/model/Cell.cpp
     src/model/CellInput.cpp

@@ -1,4 +1,5 @@
 #include "io/xlsx/XlsxStyles.h"
+#include "ui/UiLanguage.h"
 #include "model/NumberFormat.h"
 
 #include <QDomDocument>
@@ -12,8 +13,8 @@ using namespace Qt::StringLiterals;
 namespace hump::xlsx {
 namespace {
 
-const auto LossyStyles = u"高级单元格样式"_s;
-const auto UnsupportedFormats = u"部分 Excel 内置数字格式"_s;
+constexpr QStringView LossyStyles = u"高级单元格样式";
+constexpr QStringView UnsupportedFormats = u"部分 Excel 内置数字格式";
 
 QString attr(const QDomElement &element, QAnyStringView name)
 {
@@ -188,7 +189,7 @@ bool readStyles(const QByteArray &bytes, const QByteArray &themeBytes, Workbook 
     QDomDocument document;
     const auto status = document.setContent(bytes, QDomDocument::ParseOption::UseNamespaceProcessing);
     if (!status || document.documentElement().localName() != u"styleSheet") {
-        error = u"无法读取 XLSX 单元格样式。"_s;
+        error = uiText(u"无法读取 XLSX 单元格样式。");
         return false;
     }
     const auto root = document.documentElement();
@@ -206,7 +207,7 @@ bool readStyles(const QByteArray &bytes, const QByteArray &themeBytes, Workbook 
         if (!child(item, u"numFmt").isNull() || !child(item, u"border").isNull()
             || !child(item, u"alignment").isNull() || !child(font, u"b").isNull()
             || !child(font, u"i").isNull() || !child(font, u"u").isNull())
-            book.compatibility.insert(u"高级条件格式样式"_s);
+            book.compatibility.insert(uiText(u"高级条件格式样式"));
     }
     QMap<int, QString> formats;
     const auto numFmts = child(root, u"numFmts");
@@ -232,7 +233,7 @@ bool readStyles(const QByteArray &bytes, const QByteArray &themeBytes, Workbook 
         if (!child(item, u"vertAlign").isNull() || !child(item, u"outline").isNull()
             || !child(item, u"shadow").isNull() || (!underlineKind.isEmpty() && underlineKind != u"single"
                 && underlineKind != u"double" && underlineKind != u"none"))
-            book.compatibility.insert(LossyStyles);
+            book.compatibility.insert(uiText(LossyStyles));
         fonts.append(std::move(font));
     }
     QList<QColor> fills;
@@ -241,7 +242,7 @@ bool readStyles(const QByteArray &bytes, const QByteArray &themeBytes, Workbook 
         const auto type = attr(pattern, u"patternType");
         if (!child(item, u"gradientFill").isNull()
             || (!type.isEmpty() && type != u"none" && type != u"solid" && type != u"gray125"))
-            book.compatibility.insert(LossyStyles);
+            book.compatibility.insert(uiText(LossyStyles));
         fills.append(type == u"solid" ? readColor(child(pattern, u"fgColor"), theme, indexed) : QColor{});
     }
     struct Sides { Border top; Border right; Border bottom; Border left; Border diagonal; bool up = false; bool down = false; };
@@ -253,7 +254,7 @@ bool readStyles(const QByteArray &bytes, const QByteArray &themeBytes, Workbook 
     for (auto item = child(root, u"borders").firstChildElement(); !item.isNull(); item = item.nextSiblingElement()) {
         if (!attr(child(item, u"horizontal"), u"style").isEmpty()
             || !attr(child(item, u"vertical"), u"style").isEmpty())
-            book.compatibility.insert(LossyStyles);
+            book.compatibility.insert(uiText(LossyStyles));
         const auto up = attr(item, u"diagonalUp");
         const auto down = attr(item, u"diagonalDown");
         borders.append({borderSide(item, u"top"), borderSide(item, u"right"), borderSide(item, u"bottom"),
@@ -288,7 +289,7 @@ bool readStyles(const QByteArray &bytes, const QByteArray &themeBytes, Workbook 
             && builtinNumberFormatId(style.numberFormat) != formatId)
             style.originalNumberFormatId = formatId;
         if (formatId > 0 && style.numberFormat.isEmpty())
-            book.compatibility.insert(UnsupportedFormats);
+            book.compatibility.insert(uiText(UnsupportedFormats));
         const auto alignment = effectiveAlignment(item, named);
         const auto h = attr(alignment, u"horizontal");
         style.horizontal = horizontal(h);
@@ -303,7 +304,7 @@ bool readStyles(const QByteArray &bytes, const QByteArray &themeBytes, Workbook 
             || attr(alignment, u"shrinkToFit") == u"1"
             || (!h.isEmpty() && h != u"general" && !style.horizontal)
             || (namedId > 0 && named.isNull()))
-            book.compatibility.insert(LossyStyles);
+            book.compatibility.insert(uiText(LossyStyles));
         book.styles.append(std::move(style));
     }
     return true;
@@ -689,13 +690,13 @@ QByteArray writeStyles(const Workbook &book, int &originalDifferentialCount, QSt
     // Keep the original prefixes and declarations, including prefixes named in mc:Ignorable.
     QDomDocument original;
     if (!original.setContent(book.originalStyleSheet)) {
-        error = u"无法保留原工作簿的单元格样式。"_s;
+        error = uiText(u"无法保留原工作簿的单元格样式。");
         return {};
     }
     const auto root = original.documentElement();
     const auto cellCount = elements(child(root, u"cellXfs")).size();
     if (cellCount > book.styles.size()) {
-        error = u"原工作簿的样式索引不一致。"_s;
+        error = uiText(u"原工作簿的样式索引不一致。");
         return {};
     }
     originalDifferentialCount = int(elements(child(root, u"dxfs")).size());
@@ -709,7 +710,7 @@ QByteArray writeStyles(const Workbook &book, int &originalDifferentialCount, QSt
 
     QDomDocument generated;
     if (!generated.setContent(writeNativeStyles(book, cellCount, originalDifferentialCount))) {
-        error = u"无法写入新增的工作簿样式。"_s;
+        error = uiText(u"无法写入新增的工作簿样式。");
         return {};
     }
     mergeCellFormats(original, generated.documentElement(), book);
