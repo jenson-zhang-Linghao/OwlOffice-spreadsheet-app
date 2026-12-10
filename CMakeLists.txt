@@ -3,7 +3,7 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin" AND NOT DEFINED CMAKE_OSX_DEPLOYMENT
    AND "$ENV{MACOSX_DEPLOYMENT_TARGET}" STREQUAL "")
     set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING "Minimum macOS deployment version")
 endif()
-project(OwlOfficeSpreadsheet VERSION 0.1.1 LANGUAGES CXX)
+project(OwlOfficeSpreadsheet VERSION 0.1.2 LANGUAGES CXX)
 
 find_package(Qt6 6.10 REQUIRED COMPONENTS Widgets Xml PrintSupport)
 find_package(LibArchive QUIET)
