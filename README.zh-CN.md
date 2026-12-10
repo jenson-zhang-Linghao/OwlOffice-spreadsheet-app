@@ -1,14 +1,14 @@
-# OwlOfficeSpreadsheet
+# OwlOffice Spreadsheet
 
 [English](README.md) · 简体中文
 
-OwlOfficeSpreadsheet 是一款原生桌面电子表格编辑器。可以用它打开和编辑 XLSX 工作簿、从 CSV 导入数据、编写公式，以及整理和绘制报表。文件读写、表格渲染和公式计算都在本地完成。应用支持简体中文和英文界面，以 macOS 为主要验证平台。
+OwlOffice Spreadsheet 是一款原生桌面电子表格编辑器。可以用它打开和编辑 XLSX 工作簿、从 CSV 导入数据、编写公式，以及整理和绘制报表。文件读写、表格渲染和公式计算都在本地完成。应用支持简体中文和英文界面，以 macOS 为主要验证平台。
 
 [下载](#下载) · [产品截图](#产品截图) · [产品功能](#产品功能) · [快速上手](#快速上手) · [工作原理](#工作原理) · [构建和启动](#构建和启动) · [MIT 许可证](#许可证)
 
 ## 下载
 
-下载并打开最新版 DMG，将 OwlOfficeSpreadsheet 拖入「应用程序」。从 0.1.1 起支持 macOS 15.0 或以上的 Apple Silicon 和 Intel Mac。DMG 内置 Qt 运行库。 [GitHub 最新发行版](https://github.com/jenson-zhang-Linghao/OwlOffice-spreadsheet-app/releases/latest)
+下载并打开最新版 DMG，将应用拖入「应用程序」。从 0.1.1 起支持 macOS 15.0 或以上的 Apple Silicon 和 Intel Mac。DMG 内置 Qt 运行库。 [GitHub 最新发行版](https://github.com/jenson-zhang-Linghao/OwlOffice-spreadsheet-app/releases/latest)
 
 ## 产品截图
 
@@ -18,19 +18,19 @@ OwlOfficeSpreadsheet 是一款原生桌面电子表格编辑器。可以用它�
 
 在「开始」功能区编辑季度汇总表，使用条纹表格、数字格式、条件格式和状态栏选区统计。
 
-![OwlOfficeSpreadsheet 的开始功能区。季度汇总表显示门店收入、目标和完成率，状态栏显示当前选区的统计结果。](docs/screenshots/workbook.png)
+![OwlOffice Spreadsheet 的开始功能区。季度汇总表显示门店收入、目标和完成率，状态栏显示当前选区的统计结果。](docs/screenshots/workbook.png)
 
 ### 公式与引用追踪
 
 「公式」功能区可审核当前单元格。下图展示毛利率公式，以及营业收入和综合成本两个引用单元格。
 
-![OwlOfficeSpreadsheet 的公式功能区。公式栏中显示毛利率公式，工作表中的蓝色箭头标记引用关系。](docs/screenshots/formulas.png)
+![OwlOffice Spreadsheet 的公式功能区。公式栏中显示毛利率公式，工作表中的蓝色箭头标记引用关系。](docs/screenshots/formulas.png)
 
 ### 数据与图表
 
 「数据」功能区提供排序、筛选和清理工具，也可将单元格数据绘制为图表。
 
-![OwlOfficeSpreadsheet 的数据功能区。工作表左侧是月度收入和计划数据，右侧是对应的折线图。](docs/screenshots/charts.png)
+![OwlOffice Spreadsheet 的数据功能区。工作表左侧是月度收入和计划数据，右侧是对应的折线图。](docs/screenshots/charts.png)
 
 ## 产品功能
 

@@ -683,7 +683,7 @@
         {u"重命名工作表", u"Rename Worksheet"},
         {u"重命名工作表…", u"Rename Worksheet…"},
         {u"重复值", u"Duplicate Values"},
-        {u"重新启动 OwlOfficeSpreadsheet 后将使用所选语言。", u"Restart OwlOfficeSpreadsheet to use the selected language."},
+        {u"重新启动 OwlOffice Spreadsheet 后将使用所选语言。", u"Restart OwlOffice Spreadsheet to use the selected language."},
         {u"重新应用", u"Reapply"},
         {u"重新计算并应用筛选", u"Recalculate and reapply filters"},
         {u"重新计算当前工作表及其依赖项", u"Recalculate the current worksheet and its dependencies"},

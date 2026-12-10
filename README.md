@@ -1,16 +1,16 @@
-# OwlOfficeSpreadsheet — Native Spreadsheet Editor for macOS
+# OwlOffice Spreadsheet — Native Spreadsheet Editor for macOS
 
 English · [简体中文](README.zh-CN.md)
 
-OwlOfficeSpreadsheet is an open-source desktop spreadsheet editor built with C++20 and Qt 6 Widgets. Open and edit Excel XLSX workbooks, import CSV files, calculate formulas, and create charts locally. The app supports English and Simplified Chinese, with macOS as its primary tested platform.
+OwlOffice Spreadsheet is an open-source desktop spreadsheet editor built with C++20 and Qt 6 Widgets. Open and edit Excel XLSX workbooks, import CSV files, calculate formulas, and create charts locally. The app supports English and Simplified Chinese, with macOS as its primary tested platform.
 
 [Download](#download) · [Features](#features) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Build from source](#build-from-source) · [MIT License](#license)
 
 ## Download
 
-Download the latest DMG, open it, and drag OwlOfficeSpreadsheet to Applications. Version 0.1.1 and later support macOS 15.0 or later on Apple Silicon and Intel Macs. The DMG includes the Qt runtime. [Latest GitHub release](https://github.com/jenson-zhang-Linghao/OwlOffice-spreadsheet-app/releases/latest)
+Download the latest DMG, open it, and drag the app to Applications. Version 0.1.1 and later support macOS 15.0 or later on Apple Silicon and Intel Macs. The DMG includes the Qt runtime. [Latest GitHub release](https://github.com/jenson-zhang-Linghao/OwlOffice-spreadsheet-app/releases/latest)
 
-![OwlOfficeSpreadsheet in English. The Data ribbon sits above a worksheet with monthly sales figures and a linked line chart.](docs/screenshots/data-en.png)
+![OwlOffice Spreadsheet in English. The Data ribbon sits above a worksheet with monthly sales figures and a linked line chart.](docs/screenshots/data-en.png)
 
 ## Features
 
@@ -33,7 +33,7 @@ See [workbook editing](docs/screenshots/workbook.png) and [formula auditing](doc
 3. Select a range with headers and choose **Data → Chart** to create a chart. To audit a formula, select its cell and choose **Formulas → Trace Precedents**.
 4. Save changes with **File → Save**. CSV imports can be saved as XLSX.
 
-On first launch, OwlOfficeSpreadsheet follows the preferred system language. Choose **Language → English** or **Language → 简体中文**, then restart the app to apply the choice. macOS system dialogs follow the system language.
+On first launch, OwlOffice Spreadsheet follows the preferred system language. Choose **Language → English** or **Language → 简体中文**, then restart the app to apply the choice. macOS system dialogs follow the system language.
 
 ## How it works
 
@@ -74,4 +74,4 @@ Unsupported formulas keep their original text and any saved result. That cached 
 
 ## License
 
-OwlOfficeSpreadsheet is distributed under the [MIT License](LICENSE). The ribbon artwork has a [separate copyright notice](resources/ribbon/LICENSE). Qt and libarchive retain their own licenses.
+OwlOffice Spreadsheet is distributed under the [MIT License](LICENSE). The ribbon artwork has a [separate copyright notice](resources/ribbon/LICENSE). Qt and libarchive retain their own licenses.

@@ -2958,7 +2958,7 @@ void SpreadsheetTests::bilingualInterface()
             }
         });
         languages->actions().first()->trigger();
-        QVERIFY(restartMessage.contains(u"Restart OwlOfficeSpreadsheet"));
+        QVERIFY(restartMessage.contains(u"Restart OwlOffice Spreadsheet"));
         QCOMPARE(preferredUiLanguage(), UiLanguage::SimplifiedChinese);
         QCOMPARE(ribbon->tabText(0), u"Home"_s);
     }

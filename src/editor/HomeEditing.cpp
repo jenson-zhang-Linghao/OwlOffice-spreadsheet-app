@@ -904,7 +904,7 @@ void SpreadsheetEditor::editNote()
         return;
     auto after = before;
     after.note = note.left(MaxCellText);
-    after.noteAuthor = note.isEmpty() ? QString{} : before.noteAuthor.isEmpty() ? u"OwlOfficeSpreadsheet"_s : before.noteAuthor;
+    after.noteAuthor = note.isEmpty() ? QString{} : before.noteAuthor.isEmpty() ? u"OwlOffice Spreadsheet"_s : before.noteAuthor;
     pushChanges(uiText(u"编辑注释"), {{address, before, after}});
 }
 

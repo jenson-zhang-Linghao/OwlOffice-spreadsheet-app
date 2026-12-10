@@ -86,7 +86,7 @@ int main(int argc, char *argv[])
 {
     SpreadsheetApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("OwlOfficeSpreadsheet"));
-    app.setApplicationDisplayName(QStringLiteral("OwlOfficeSpreadsheet"));
+    app.setApplicationDisplayName(QStringLiteral("OwlOffice Spreadsheet"));
     app.setOrganizationName(QStringLiteral("OwlOffice"));
     app.setApplicationVersion(QStringLiteral(OWLOFFICE_SPREADSHEET_VERSION));
     migrateSettings();
