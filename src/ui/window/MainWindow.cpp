@@ -234,7 +234,7 @@ MainWindow::MainWindow(QWidget *parent)
             saveUiLanguagePreference(language);
             if (language != uiLanguage()) {
                 QMessageBox::information(this, uiText(u"语言"),
-                    uiText(u"重新启动 HumpSpreadsheet 后将使用所选语言。"));
+                    uiText(u"重新启动 OwlOfficeSpreadsheet 后将使用所选语言。"));
             }
         });
         languageChoices->addAction(action);
@@ -423,7 +423,7 @@ void MainWindow::updateTitle()
         return !std::ranges::any_of(link.sheets, &LinkedSheet::complete);
     });
     const auto name = m_source.isEmpty() ? uiText(u"未命名工作簿") : QFileInfo(m_source).fileName();
-    setWindowTitle(u"%1[*] · HumpSpreadsheet"_s.arg(name));
+    setWindowTitle(u"%1[*] · OwlOfficeSpreadsheet"_s.arg(name));
     setWindowModified(!m_editor->history()->isClean());
     m_save->setEnabled(!book.protectedDocument);
     m_saveAs->setEnabled(!book.protectedDocument);

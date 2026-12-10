@@ -1,14 +1,14 @@
-# HumpSpreadsheet
+# OwlOfficeSpreadsheet
 
 [English](README.md) · 简体中文
 
-HumpSpreadsheet 是一款原生桌面电子表格编辑器。可以用它打开和编辑 XLSX 工作簿、从 CSV 导入数据、编写公式，以及整理和绘制报表。文件读写、表格渲染和公式计算都在本地完成。应用支持简体中文和英文界面，以 macOS 为主要验证平台。
+OwlOfficeSpreadsheet 是一款原生桌面电子表格编辑器。可以用它打开和编辑 XLSX 工作簿、从 CSV 导入数据、编写公式，以及整理和绘制报表。文件读写、表格渲染和公式计算都在本地完成。应用支持简体中文和英文界面，以 macOS 为主要验证平台。
 
 [下载](#下载) · [产品截图](#产品截图) · [产品功能](#产品功能) · [快速上手](#快速上手) · [工作原理](#工作原理) · [构建和启动](#构建和启动) · [MIT 许可证](#许可证)
 
 ## 下载
 
-下载并打开最新版 DMG，将 HumpSpreadsheet 拖入「应用程序」。从 0.1.1 起支持 macOS 15.0 或以上的 Apple Silicon 和 Intel Mac。DMG 内置 Qt 运行库。 [GitHub 最新发行版](https://github.com/jenson-zhang-Linghao/hump-office-spreadsheet-app/releases/latest)
+下载并打开最新版 DMG，将 OwlOfficeSpreadsheet 拖入「应用程序」。从 0.1.1 起支持 macOS 15.0 或以上的 Apple Silicon 和 Intel Mac。DMG 内置 Qt 运行库。 [GitHub 最新发行版](https://github.com/jenson-zhang-Linghao/OwlOffice-spreadsheet-app/releases/latest)
 
 ## 产品截图
 
@@ -18,19 +18,19 @@ HumpSpreadsheet 是一款原生桌面电子表格编辑器。可以用它打开�
 
 在「开始」功能区编辑季度汇总表，使用条纹表格、数字格式、条件格式和状态栏选区统计。
 
-![HumpSpreadsheet 的开始功能区。季度汇总表显示门店收入、目标和完成率，状态栏显示当前选区的统计结果。](docs/screenshots/workbook.png)
+![OwlOfficeSpreadsheet 的开始功能区。季度汇总表显示门店收入、目标和完成率，状态栏显示当前选区的统计结果。](docs/screenshots/workbook.png)
 
 ### 公式与引用追踪
 
 「公式」功能区可审核当前单元格。下图展示毛利率公式，以及营业收入和综合成本两个引用单元格。
 
-![HumpSpreadsheet 的公式功能区。公式栏中显示毛利率公式，工作表中的蓝色箭头标记引用关系。](docs/screenshots/formulas.png)
+![OwlOfficeSpreadsheet 的公式功能区。公式栏中显示毛利率公式，工作表中的蓝色箭头标记引用关系。](docs/screenshots/formulas.png)
 
 ### 数据与图表
 
 「数据」功能区提供排序、筛选和清理工具，也可将单元格数据绘制为图表。
 
-![HumpSpreadsheet 的数据功能区。工作表左侧是月度收入和计划数据，右侧是对应的折线图。](docs/screenshots/charts.png)
+![OwlOfficeSpreadsheet 的数据功能区。工作表左侧是月度收入和计划数据，右侧是对应的折线图。](docs/screenshots/charts.png)
 
 ## 产品功能
 
@@ -64,7 +64,7 @@ HumpSpreadsheet 是一款原生桌面电子表格编辑器。可以用它打开�
 
 ## 工作原理
 
-应用采用 C++20 和 Qt 6 Widgets，通过 CMake 构建。工作簿模型、公式计算和文件读写位于 `hump_spreadsheet_core`，网格、编辑命令和界面位于 `hump_spreadsheet_widgets`。
+应用采用 C++20 和 Qt 6 Widgets，通过 CMake 构建。工作簿模型、公式计算和文件读写位于 `owloffice_spreadsheet_core`，网格、编辑命令和界面位于 `owloffice_spreadsheet_widgets`。
 
 ```mermaid
 flowchart LR
@@ -90,13 +90,13 @@ flowchart LR
 cmake -S . -B build -DCMAKE_PREFIX_PATH="$(brew --prefix qtbase)" -DBUILD_TESTING=ON
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
-open build/HumpSpreadsheet.app
+open build/OwlOfficeSpreadsheet.app
 ```
 
 也可从终端直接打开一个工作簿。
 
 ```sh
-build/HumpSpreadsheet.app/Contents/MacOS/HumpSpreadsheet "/path/to/workbook.xlsx"
+build/OwlOfficeSpreadsheet.app/Contents/MacOS/OwlOfficeSpreadsheet "/path/to/workbook.xlsx"
 ```
 
 ## 文件兼容性

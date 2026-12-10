@@ -2590,7 +2590,7 @@ void SpreadsheetTests::quickFileToolsAndRecentWorkbooks()
     const auto oldOrganization = QCoreApplication::organizationName();
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, folder.path());
-    QCoreApplication::setOrganizationName(u"HumpSpreadsheetTests"_s);
+    QCoreApplication::setOrganizationName(u"OwlOfficeSpreadsheetTests"_s);
     const auto restore = qScopeGuard([&] {
         QSettings::setDefaultFormat(oldFormat);
         QCoreApplication::setOrganizationName(oldOrganization);
@@ -2915,7 +2915,7 @@ void SpreadsheetTests::bilingualInterface()
     const auto originalLanguage = uiLanguage();
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
-    QCoreApplication::setOrganizationName(u"HumpSpreadsheetLanguageTest"_s);
+    QCoreApplication::setOrganizationName(u"OwlOfficeSpreadsheetLanguageTest"_s);
     const auto restore = qScopeGuard([&] {
         setUiLanguage(originalLanguage);
         QSettings::setDefaultFormat(originalFormat);
@@ -2958,7 +2958,7 @@ void SpreadsheetTests::bilingualInterface()
             }
         });
         languages->actions().first()->trigger();
-        QVERIFY(restartMessage.contains(u"Restart HumpSpreadsheet"));
+        QVERIFY(restartMessage.contains(u"Restart OwlOfficeSpreadsheet"));
         QCOMPARE(preferredUiLanguage(), UiLanguage::SimplifiedChinese);
         QCOMPARE(ribbon->tabText(0), u"Home"_s);
     }

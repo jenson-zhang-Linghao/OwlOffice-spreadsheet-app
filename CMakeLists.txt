@@ -3,14 +3,14 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin" AND NOT DEFINED CMAKE_OSX_DEPLOYMENT
    AND "$ENV{MACOSX_DEPLOYMENT_TARGET}" STREQUAL "")
     set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING "Minimum macOS deployment version")
 endif()
-project(HumpSpreadsheet VERSION 0.1.1 LANGUAGES CXX)
+project(OwlOfficeSpreadsheet VERSION 0.1.1 LANGUAGES CXX)
 
 find_package(Qt6 6.10 REQUIRED COMPONENTS Widgets Xml PrintSupport)
 find_package(LibArchive QUIET)
 set(QT_I18N_SOURCE_LANGUAGE zh-Hans)
 qt_standard_project_setup()
 
-add_library(hump_spreadsheet_core STATIC
+add_library(owloffice_spreadsheet_core STATIC
     src/ui/UiLanguage.cpp
     src/model/CellAddress.cpp
     src/model/Cell.cpp
@@ -35,20 +35,20 @@ add_library(hump_spreadsheet_core STATIC
     src/io/xlsx/XlsxStyles.cpp
     src/io/csv/DelimitedText.cpp
 )
-target_compile_features(hump_spreadsheet_core PUBLIC cxx_std_20)
-target_include_directories(hump_spreadsheet_core PUBLIC src)
-target_link_libraries(hump_spreadsheet_core PUBLIC Qt6::Gui PRIVATE Qt6::Xml)
+target_compile_features(owloffice_spreadsheet_core PUBLIC cxx_std_20)
+target_include_directories(owloffice_spreadsheet_core PUBLIC src)
+target_link_libraries(owloffice_spreadsheet_core PUBLIC Qt6::Gui PRIVATE Qt6::Xml)
 if(LibArchive_FOUND)
-    target_link_libraries(hump_spreadsheet_core PRIVATE LibArchive::LibArchive)
+    target_link_libraries(owloffice_spreadsheet_core PRIVATE LibArchive::LibArchive)
 elseif(APPLE)
     find_library(APPLE_LIBARCHIVE archive REQUIRED)
-    target_link_libraries(hump_spreadsheet_core PRIVATE "${APPLE_LIBARCHIVE}")
-    target_compile_definitions(hump_spreadsheet_core PRIVATE SHEET_USE_APPLE_LIBARCHIVE)
+    target_link_libraries(owloffice_spreadsheet_core PRIVATE "${APPLE_LIBARCHIVE}")
+    target_compile_definitions(owloffice_spreadsheet_core PRIVATE SHEET_USE_APPLE_LIBARCHIVE)
 else()
-    message(FATAL_ERROR "Install the libarchive development package to build HumpSpreadsheet.")
+    message(FATAL_ERROR "Install the libarchive development package to build OwlOfficeSpreadsheet.")
 endif()
 
-add_library(hump_spreadsheet_widgets STATIC
+add_library(owloffice_spreadsheet_widgets STATIC
     src/editor/HomeEditing.cpp
     src/editor/InsertEditing.cpp
     src/editor/ChartEditing.cpp
@@ -79,39 +79,39 @@ add_library(hump_spreadsheet_widgets STATIC
     src/ui/ribbon/ColorMenus.cpp
     src/ui/window/MainWindow.cpp
 )
-target_link_libraries(hump_spreadsheet_widgets PUBLIC hump_spreadsheet_core Qt6::Widgets PRIVATE Qt6::PrintSupport)
+target_link_libraries(owloffice_spreadsheet_widgets PUBLIC owloffice_spreadsheet_core Qt6::Widgets PRIVATE Qt6::PrintSupport)
 
 file(GLOB ribbon_icons CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/resources/ribbon/*.png")
-qt_add_resources(hump_spreadsheet_widgets spreadsheet_ribbon
+qt_add_resources(owloffice_spreadsheet_widgets spreadsheet_ribbon
     PREFIX "/ribbon"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/resources/ribbon"
     FILES ${ribbon_icons} resources/ribbon/LICENSE
 )
 
-qt_add_executable(HumpSpreadsheet WIN32 MACOSX_BUNDLE src/main.cpp)
-target_link_libraries(HumpSpreadsheet PRIVATE hump_spreadsheet_widgets)
-target_compile_definitions(HumpSpreadsheet PRIVATE HUMP_SPREADSHEET_VERSION="${PROJECT_VERSION}")
+qt_add_executable(OwlOfficeSpreadsheet WIN32 MACOSX_BUNDLE src/main.cpp)
+target_link_libraries(OwlOfficeSpreadsheet PRIVATE owloffice_spreadsheet_widgets)
+target_compile_definitions(OwlOfficeSpreadsheet PRIVATE OWLOFFICE_SPREADSHEET_VERSION="${PROJECT_VERSION}")
 if(APPLE)
     if(CMAKE_OSX_DEPLOYMENT_TARGET)
         set(spreadsheet_minimum_system_version
             "<key>LSMinimumSystemVersion</key><string>${CMAKE_OSX_DEPLOYMENT_TARGET}</string>")
     endif()
-    set(spreadsheet_app_icon resources/macos/HumpSpreadsheet.icns)
+    set(spreadsheet_app_icon resources/macos/OwlOfficeSpreadsheet.icns)
     set_source_files_properties(${spreadsheet_app_icon} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
-    target_sources(HumpSpreadsheet PRIVATE ${spreadsheet_app_icon})
+    target_sources(OwlOfficeSpreadsheet PRIVATE ${spreadsheet_app_icon})
 endif()
-set_target_properties(HumpSpreadsheet PROPERTIES
-    MACOSX_BUNDLE_BUNDLE_NAME "HumpSpreadsheet"
+set_target_properties(OwlOfficeSpreadsheet PROPERTIES
+    MACOSX_BUNDLE_BUNDLE_NAME "OwlOfficeSpreadsheet"
     MACOSX_BUNDLE_GUI_IDENTIFIER "com.humpk.office.spreadsheet"
     MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
     MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
-    MACOSX_BUNDLE_ICON_FILE "HumpSpreadsheet.icns"
+    MACOSX_BUNDLE_ICON_FILE "OwlOfficeSpreadsheet.icns"
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/resources/macos/Info.plist.in"
 )
 
 if(APPLE AND NOT CMAKE_GENERATOR STREQUAL "Xcode")
-    add_custom_command(TARGET HumpSpreadsheet POST_BUILD
-        COMMAND /usr/bin/codesign --force --sign - "$<TARGET_BUNDLE_DIR:HumpSpreadsheet>"
+    add_custom_command(TARGET OwlOfficeSpreadsheet POST_BUILD
+        COMMAND /usr/bin/codesign --force --sign - "$<TARGET_BUNDLE_DIR:OwlOfficeSpreadsheet>"
         VERBATIM
     )
 endif()
@@ -121,7 +121,7 @@ include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 6.10 REQUIRED COMPONENTS Test)
     qt_add_executable(spreadsheet_tests tests/SpreadsheetTests.cpp tests/SpreadsheetTests.h)
-    target_link_libraries(spreadsheet_tests PRIVATE hump_spreadsheet_widgets Qt6::Test)
+    target_link_libraries(spreadsheet_tests PRIVATE owloffice_spreadsheet_widgets Qt6::Test)
     add_test(NAME spreadsheet_tests COMMAND spreadsheet_tests)
     set_tests_properties(spreadsheet_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()

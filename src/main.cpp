@@ -4,10 +4,21 @@
 #include <QApplication>
 #include <QFileOpenEvent>
 #include <QPointer>
+#include <QSettings>
 #include <QTranslator>
 #include <utility>
 
 namespace {
+
+void migrateSettings()
+{
+    const QSettings previous(QStringLiteral("humpk-office"), QStringLiteral("HumpSpreadsheet"));
+    QSettings current;
+    for (const auto &key : previous.allKeys()) {
+        if (!current.contains(key))
+            current.setValue(key, previous.value(key));
+    }
+}
 
 class ChineseDialogTranslator final : public QTranslator
 {
@@ -74,10 +85,11 @@ private:
 int main(int argc, char *argv[])
 {
     SpreadsheetApplication app(argc, argv);
-    app.setApplicationName(QStringLiteral("HumpSpreadsheet"));
-    app.setApplicationDisplayName(QStringLiteral("HumpSpreadsheet"));
-    app.setOrganizationName(QStringLiteral("humpk-office"));
-    app.setApplicationVersion(QStringLiteral(HUMP_SPREADSHEET_VERSION));
+    app.setApplicationName(QStringLiteral("OwlOfficeSpreadsheet"));
+    app.setApplicationDisplayName(QStringLiteral("OwlOfficeSpreadsheet"));
+    app.setOrganizationName(QStringLiteral("OwlOffice"));
+    app.setApplicationVersion(QStringLiteral(OWLOFFICE_SPREADSHEET_VERSION));
+    migrateSettings();
     hump::setUiLanguage(hump::preferredUiLanguage());
     ChineseDialogTranslator dialogTranslator;
     if (hump::uiLanguage() == hump::UiLanguage::SimplifiedChinese)

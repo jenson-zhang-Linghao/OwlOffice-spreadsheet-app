@@ -1,16 +1,16 @@
-# HumpSpreadsheet — Native Spreadsheet Editor for macOS
+# OwlOfficeSpreadsheet — Native Spreadsheet Editor for macOS
 
 English · [简体中文](README.zh-CN.md)
 
-HumpSpreadsheet is an open-source desktop spreadsheet editor built with C++20 and Qt 6 Widgets. Open and edit Excel XLSX workbooks, import CSV files, calculate formulas, and create charts locally. The app supports English and Simplified Chinese, with macOS as its primary tested platform.
+OwlOfficeSpreadsheet is an open-source desktop spreadsheet editor built with C++20 and Qt 6 Widgets. Open and edit Excel XLSX workbooks, import CSV files, calculate formulas, and create charts locally. The app supports English and Simplified Chinese, with macOS as its primary tested platform.
 
 [Download](#download) · [Features](#features) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Build from source](#build-from-source) · [MIT License](#license)
 
 ## Download
 
-Download the latest DMG, open it, and drag HumpSpreadsheet to Applications. Version 0.1.1 and later support macOS 15.0 or later on Apple Silicon and Intel Macs. The DMG includes the Qt runtime. [Latest GitHub release](https://github.com/jenson-zhang-Linghao/hump-office-spreadsheet-app/releases/latest)
+Download the latest DMG, open it, and drag OwlOfficeSpreadsheet to Applications. Version 0.1.1 and later support macOS 15.0 or later on Apple Silicon and Intel Macs. The DMG includes the Qt runtime. [Latest GitHub release](https://github.com/jenson-zhang-Linghao/OwlOffice-spreadsheet-app/releases/latest)
 
-![HumpSpreadsheet in English. The Data ribbon sits above a worksheet with monthly sales figures and a linked line chart.](docs/screenshots/data-en.png)
+![OwlOfficeSpreadsheet in English. The Data ribbon sits above a worksheet with monthly sales figures and a linked line chart.](docs/screenshots/data-en.png)
 
 ## Features
 
@@ -33,7 +33,7 @@ See [workbook editing](docs/screenshots/workbook.png) and [formula auditing](doc
 3. Select a range with headers and choose **Data → Chart** to create a chart. To audit a formula, select its cell and choose **Formulas → Trace Precedents**.
 4. Save changes with **File → Save**. CSV imports can be saved as XLSX.
 
-On first launch, HumpSpreadsheet follows the preferred system language. Choose **Language → English** or **Language → 简体中文**, then restart the app to apply the choice. macOS system dialogs follow the system language.
+On first launch, OwlOfficeSpreadsheet follows the preferred system language. Choose **Language → English** or **Language → 简体中文**, then restart the app to apply the choice. macOS system dialogs follow the system language.
 
 ## How it works
 
@@ -50,10 +50,10 @@ Requires CMake 3.21 or later, a C++20 compiler, Qt 6.10 or later with Widgets, X
 cmake -S . -B build -DCMAKE_PREFIX_PATH="$(brew --prefix qtbase)" -DBUILD_TESTING=ON
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
-open build/HumpSpreadsheet.app
+open build/OwlOfficeSpreadsheet.app
 ```
 
-To open a workbook from the terminal, pass its path to `build/HumpSpreadsheet.app/Contents/MacOS/HumpSpreadsheet`.
+To open a workbook from the terminal, pass its path to `build/OwlOfficeSpreadsheet.app/Contents/MacOS/OwlOfficeSpreadsheet`.
 
 ## File compatibility
 
@@ -74,4 +74,4 @@ Unsupported formulas keep their original text and any saved result. That cached 
 
 ## License
 
-HumpSpreadsheet is distributed under the [MIT License](LICENSE). The ribbon artwork has a [separate copyright notice](resources/ribbon/LICENSE). Qt and libarchive retain their own licenses.
+OwlOfficeSpreadsheet is distributed under the [MIT License](LICENSE). The ribbon artwork has a [separate copyright notice](resources/ribbon/LICENSE). Qt and libarchive retain their own licenses.
