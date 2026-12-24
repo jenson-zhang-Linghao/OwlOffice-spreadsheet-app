@@ -1,4 +1,5 @@
 #include "model/Sheet.h"
+#include "formula/References.h"
 
 #include <algorithm>
 #include <utility>
@@ -264,9 +265,29 @@ Sheet::ShiftResult Sheet::shift(Axis axis, int first, int delta)
         b = shift.removes(b) ? first - 1 : qMin(limit - 1, shift.index(b));
         return range.isValid() ? range : Range{};
     };
-    for (auto &rule : conditionalFormats)
+    const auto rebaseDeletedAnchor = [&](QString &formula, Address anchor) {
+        const auto start = coordinate(anchor, axis);
+        if (shift.removes(start)) {
+            const int offset = first - delta - start;
+            formula = shiftFormula(formula, axis == Axis::Row ? offset : 0, axis == Axis::Column ? offset : 0);
+        }
+    };
+    for (auto &rule : conditionalFormats) {
+        const auto anchor = rule.range.first;
         rule.range = moveRange(rule.range);
+        if (rule.range.isValid() && rule.kind == ConditionalFormat::Kind::Expression)
+            rebaseDeletedAnchor(rule.formula, anchor);
+    }
     conditionalFormats.removeIf([](const ConditionalFormat &rule) { return !rule.range.isValid(); });
+    for (auto &rule : validations) {
+        const auto anchor = rule.range.first;
+        rule.range = moveRange(rule.range);
+        if (rule.range.isValid()) {
+            rebaseDeletedAnchor(rule.first, anchor);
+            rebaseDeletedAnchor(rule.second, anchor);
+        }
+    }
+    validations.removeIf([](const DataValidation &rule) { return !rule.range.isValid(); });
     for (auto &table : tables)
         table.range = moveRange(table.range);
     tables.removeIf([](const StyledTable &table) { return !table.range.isValid(); });
@@ -288,17 +309,38 @@ Sheet::ShiftResult Sheet::shift(Axis axis, int first, int delta)
             title.range = moveRange(title.range);
     }
     print.titles.removeIf([](const SheetPrintTitle &title) { return !title.range.isValid(); });
+    auto &parallelBreaks = axis == Axis::Row ? print.rowBreaks : print.columnBreaks;
+    auto &perpendicularBreaks = axis == Axis::Row ? print.columnBreaks : print.rowBreaks;
+    for (auto &entry : parallelBreaks)
+        entry.index = shift.removes(entry.index) ? first : shift.index(entry.index);
+    parallelBreaks.removeIf([limit](const SheetPrintBreak &entry) { return entry.index <= 0 || entry.index >= limit; });
+    std::stable_sort(parallelBreaks.begin(), parallelBreaks.end(), [](const auto &a, const auto &b) { return a.index < b.index; });
+    parallelBreaks.erase(std::unique(parallelBreaks.begin(), parallelBreaks.end()), parallelBreaks.end());
+    for (auto &entry : perpendicularBreaks) {
+        if (entry.first == 0 && entry.last == limit - 1)
+            continue;
+        const bool bothRemoved = shift.removes(entry.first) && shift.removes(entry.last);
+        entry.first = bothRemoved ? -1 : shift.removes(entry.first) ? first : shift.index(entry.first);
+        entry.last = shift.removes(entry.last) ? first - 1 : qMin(limit - 1, shift.index(entry.last));
+    }
+    perpendicularBreaks.removeIf([](const SheetPrintBreak &entry) { return entry.first < 0 || entry.last < entry.first; });
     filter.range = moveRange(filter.range);
     if (!filter.range.isValid()) {
         filter = {};
     } else if (axis == Axis::Column) {
-        QMap<int, QSet<QString>> moved;
-        for (auto it = filter.values.cbegin(); it != filter.values.cend(); ++it) {
-            const auto to = shift.index(it.key());
-            if (to >= filter.range.first.column && to <= filter.range.last.column)
-                moved.insert(to, it.value());
-        }
-        filter.values = std::move(moved);
+        const auto moveColumns = [&](auto &columns) {
+            auto moved = columns;
+            moved.clear();
+            for (auto it = columns.cbegin(); it != columns.cend(); ++it) {
+                const auto to = shift.index(it.key());
+                if (!shift.removes(it.key()) && to >= filter.range.first.column && to <= filter.range.last.column)
+                    moved.insert(to, it.value());
+            }
+            columns = std::move(moved);
+        };
+        moveColumns(filter.values);
+        moveColumns(filter.conditions);
+        moveColumns(filter.dates);
     }
     auto &split = coordinateOn(freeze, axis);
     if (first < split)

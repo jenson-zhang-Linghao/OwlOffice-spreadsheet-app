@@ -105,6 +105,12 @@ void Ribbon::buildFormulas(QHBoxLayout *page)
         }
     }
 
+    auto *names = group(page, uiText(u"定义名称"), false);
+    tool(names, uiText(u"名称管理器"), uiText(u"查看和管理工作簿及工作表的定义名称"),
+        [this] { m_editor.manageNames(); }, false, glyphIcon(u"N", true), Button::Text);
+    m_editControls.append(tool(names, uiText(u"新建名称"), uiText(u"为选择的单元格或区域定义名称"),
+        [this] { m_editor.defineName(); }, false, glyphIcon(u"+", true), Button::Text));
+
     auto *audit = row(group(page, uiText(u"公式审核"), false));
     auto *trace = new QVBoxLayout;
     trace->setSpacing(2);
@@ -119,7 +125,7 @@ void Ribbon::buildFormulas(QHBoxLayout *page)
         [this] { m_editor.clearFormulaTrace(); }, false, u"clear");
     m_formulas = tool(audit, uiText(u"显示公式"), uiText(u"显示公式或计算结果"), {}, true, glyphIcon(u"ƒx", true), Button::Large);
     connect(m_formulas, &QToolButton::clicked, &m_editor, &SpreadsheetEditor::showFormulas);
-    tool(audit, uiText(u"错误检查"), uiText(u"检查当前工作表中的公式错误"),
+    tool(audit, uiText(u"错误检查"), uiText(u"检查整个工作簿中的公式错误"),
         [this] { m_editor.checkFormulaErrors(); }, false, glyphIcon(u"!", true), Button::Large);
 
     auto *calculation = group(page, uiText(u"计算"), false);

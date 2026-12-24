@@ -6,14 +6,18 @@
 #include "formula/FormulaEngine.h"
 #include "formula/References.h"
 #include "io/csv/DelimitedText.h"
+#include "io/xls/XlsFile.h"
 #include "io/xlsx/XlsxFile.h"
 #include "io/zip/ZipPackage.h"
 #include "model/CellInput.h"
+#include "model/DataValidation.h"
+#include "model/HomeFormats.h"
 #include "model/NumberFormat.h"
 #include "ui/ribbon/ChoiceMenus.h"
 #include "ui/UiLanguage.h"
 #include "formula/FunctionCatalog.h"
 #include "ui/window/MainWindow.h"
+#include "ui/print/SheetPrint.h"
 
 #include <QHeaderView>
 #include <QInputMethodEvent>
@@ -23,6 +27,7 @@
 #include <QComboBox>
 #include <QContextMenuEvent>
 #include <QDir>
+#include <QDialog>
 #include <QDialogButtonBox>
 #include <QFile>
 #include <QFileDialog>
@@ -30,9 +35,13 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListView>
 #include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
+#include <QProgressBar>
+#include <QPainter>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QScreen>
@@ -41,8 +50,12 @@
 #include <QSettings>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QTableWidget>
 #include <QTabBar>
 #include <QTemporaryDir>
+#include <QThreadPool>
+#include <QStringEncoder>
+#include <QStringDecoder>
 #include <QTimer>
 #include <QToolButton>
 #include <QtTest>
@@ -527,6 +540,1051 @@ void SpreadsheetTests::delimitedText()
     QVERIFY(!parseDelimited(u"\"未关闭"_s, u',', decoded, error));
 }
 
+void SpreadsheetTests::saveCsvInOriginalFormat()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto path = dir.filePath(u"原始报表.csv"_s);
+    const auto original = u"sep=;\r\n编号;金额;备注;\r\n00123;2.50;\"中文\r\n含;\"\"引号\"\"\";\r\n12345678901234567890;3;=literal;\r\n"_s;
+    QStringEncoder encoder(QStringConverter::Utf16LE, QStringConverter::Flag::WriteBom);
+    const QByteArray bytes = encoder(original);
+    {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(bytes), bytes.size());
+    }
+    Workbook book;
+    CsvSource source;
+    QString error;
+    QVERIFY2(readCsv(path, book, error, nullptr, &source), qPrintable(error));
+    QCOMPARE(source.delimiter, u';');
+    QCOMPARE(source.newline, u"\r\n"_s);
+    QCOMPARE(source.encoding, QStringConverter::Utf16LE);
+    QVERIFY(source.bom);
+    QCOMPARE(book.sheets.first().cell({1, 0}).value, Value::string(u"00123"_s));
+    QCOMPARE(book.sheets.first().cell({2, 0}).value, Value::string(u"12345678901234567890"_s));
+    QCOMPARE(book.sheets.first().cell({2, 2}).value, Value::string(u"=literal"_s));
+    QCOMPARE(book.sheets.first().cell({1, 2}).value, Value::string(u"中文\r\n含;\"引号\""_s));
+
+    CsvSource untouched;
+    QVERIFY2(writeCsv(path, book, calculate(book), source, true, untouched, error), qPrintable(error));
+    QCOMPARE(untouched.bytes, bytes);
+
+    auto cleared = book;
+    auto textCell = cleared.sheets.first().cell({1, 0});
+    QVERIFY(textCell.style > 0);
+    textCell.value = {};
+    cleared.sheets.first().setCell({1, 0}, textCell);
+    QCOMPARE(cleared.sheets.first().cell({1, 0}).style, textCell.style);
+    const auto clearedPath = dir.filePath(u"cleared.csv"_s);
+    CsvSource clearedSource;
+    QVERIFY2(writeCsv(clearedPath, cleared, calculate(cleared), source, false, clearedSource, error), qPrintable(error));
+    Workbook clearedCopy;
+    QVERIFY2(readCsv(clearedPath, clearedCopy, error), qPrintable(error));
+    QVERIFY(!clearedCopy.sheets.first().cell({1, 0}).hasContent());
+    QCOMPARE(clearedCopy.sheets.first().cell({1, 1}).value, Value::numeric(2.5));
+
+    MainWindow window;
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QVERIFY(window.openPath(path));
+    auto *editor = window.findChild<SpreadsheetEditor *>();
+    auto *view = window.findChild<SheetView *>();
+    auto *formula = window.findChild<QLineEdit *>(u"formulaInput"_s);
+    QVERIFY(editor && view && formula);
+    view->selectRange(Range::parse(u"B3"));
+    formula->setFocus();
+    formula->selectAll();
+    QTest::keyClicks(formula, "=B2*2");
+    QTest::keyClick(formula, Qt::Key_Return);
+    QVERIFY(!editor->history()->isClean());
+    QAction *save = nullptr;
+    for (auto *action : window.findChildren<QAction *>()) {
+        if (action->shortcut() == QKeySequence::Save) {
+            save = action;
+            break;
+        }
+    }
+    QVERIFY(save);
+    bool dialog = false;
+    QTimer rejectUnexpected;
+    connect(&rejectUnexpected, &QTimer::timeout, &window, [&] {
+        if (auto *popup = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+            dialog = true;
+            popup->reject();
+        }
+    });
+    rejectUnexpected.start(1);
+    save->trigger();
+    rejectUnexpected.stop();
+    QVERIFY(!dialog);
+    QVERIFY(editor->history()->isClean());
+
+    CsvSource edited;
+    Workbook reopened;
+    QVERIFY2(readCsv(path, reopened, error, nullptr, &edited), qPrintable(error));
+    QVERIFY(edited.bytes.startsWith(QByteArray::fromHex("fffe")));
+    QStringDecoder decoder(QStringConverter::Utf16LE);
+    const auto output = QString(decoder(edited.bytes));
+    QVERIFY(output.startsWith(u"sep=;\r\n"));
+    QVERIFY(output.contains(u"00123;2.50;"));
+    QVERIFY(output.contains(u"12345678901234567890;5;=literal;\r\n"));
+    QCOMPARE(reopened.sheets.first().cell({2, 1}).value, Value::numeric(5));
+    QVERIFY(reopened.sheets.first().cell({2, 1}).formula.isEmpty());
+
+    enter(book, 0, u"B3", u"9"_s);
+    QVERIFY(!writeCsv(path, book, calculate(book), source, true, untouched, error));
+    QVERIFY(error.contains(u"其他程序"));
+    QFile verify(path);
+    QVERIFY(verify.open(QIODevice::ReadOnly));
+    QCOMPARE(verify.readAll(), edited.bytes);
+
+    const auto malformed = dir.filePath(u"broken.csv"_s);
+    QFile broken(malformed);
+    QVERIFY(broken.open(QIODevice::WriteOnly));
+    QCOMPARE(broken.write("\"a\"x,b"), qsizetype(6));
+    broken.close();
+    QVERIFY(!readCsv(malformed, reopened, error));
+
+    const auto inferred = dir.filePath(u"decimal-comma.csv"_s);
+    QFile localeFile(inferred);
+    QVERIFY(localeFile.open(QIODevice::WriteOnly));
+    const QByteArray localeCsv("Code;Price\n0012;1,25\n0013;2,50\n");
+    QCOMPARE(localeFile.write(localeCsv), localeCsv.size());
+    localeFile.close();
+    QVERIFY2(readCsv(inferred, reopened, error, nullptr, &edited), qPrintable(error));
+    QCOMPARE(edited.delimiter, u';');
+    QCOMPARE(reopened.sheets.first().cell({2, 0}).value, Value::string(u"0013"_s));
+    QCOMPARE(reopened.sheets.first().cell({2, 1}).value, Value::string(u"2,50"_s));
+}
+
+void SpreadsheetTests::importLegacyXls()
+{
+    // These synthetic BIFF8 samples are also used by the OwlOffice Web importer.
+    const auto fixture = QFINDTESTDATA("fixtures/legacy-workbook.xls");
+    const auto chartFixture = QFINDTESTDATA("fixtures/legacy-charts.xls");
+    QVERIFY(!fixture.isEmpty() && !chartFixture.isEmpty());
+    QString error;
+    Workbook book;
+    QVERIFY2(readXls(fixture, book, error), qPrintable(error));
+    QCOMPARE(book.sheets.size(), 2);
+    const auto &sheet = book.sheets.first();
+    QCOMPARE(sheet.name, u"销售数据"_s);
+    QCOMPARE(sheet.cell({0, 0}).value, Value::string(u"中文销售报表"_s));
+    QCOMPARE(sheet.cell({1, 0}).value, Value::string(u"00123"_s));
+    QCOMPARE(book.style(sheet.cell({0, 0}).style).pointSize, 16.0);
+    QVERIFY(book.style(sheet.cell({0, 0}).style).bold);
+    QCOMPARE(book.style(sheet.cell({0, 0}).style).background, QColor(u"#ccccff"_s));
+    QCOMPARE(sheet.merges().value(0), Range::parse(u"A1:B1"));
+    QCOMPARE(sheet.rowHeights.value(1), 36);
+    QVERIFY(sheet.hiddenRows.contains(2));
+    QVERIFY(sheet.hiddenColumns.contains(2));
+    QCOMPARE(sheet.cell({1, 3}).note, u"这是一条中文备注"_s);
+    QCOMPARE(sheet.validations.value(0).first, u"\"完成,待办\""_s);
+    QCOMPARE(result(book, calculate(book), 0, u"C2"), Value::numeric(500.25));
+    QVERIFY(book.compatibility.contains(uiText(u"单元格超链接")));
+
+    Workbook charts;
+    QVERIFY2(readXls(chartFixture, charts, error), qPrintable(error));
+    QVERIFY(charts.compatibility.contains(uiText(u"旧版图表和绘图对象")));
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto originalPath = dir.filePath(u"旧版报表.xls"_s);
+    const auto exportedPath = dir.filePath(u"改后报表.xlsx"_s);
+    QVERIFY(QFile::copy(fixture, originalPath));
+    MainWindow window;
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QVERIFY(window.openPath(originalPath));
+    auto *editor = window.findChild<SpreadsheetEditor *>();
+    auto *view = window.findChild<SheetView *>();
+    auto *formula = window.findChild<QLineEdit *>(u"formulaInput"_s);
+    QVERIFY(editor && view && formula);
+    view->selectRange(Range::parse(u"B2"));
+    formula->setFocus();
+    formula->selectAll();
+    QTest::keyClicks(formula, "490.25");
+    QTest::keyClick(formula, Qt::Key_Return);
+    QCOMPARE(result(editor->workbook(), editor->results(), 0, u"C2"), Value::numeric(510.25));
+    QVERIFY(!editor->history()->isClean());
+
+    QAction *save = nullptr;
+    for (auto *action : window.findChildren<QAction *>()) {
+        if (action->shortcut() == QKeySequence::Save) {
+            save = action;
+            break;
+        }
+    }
+    QVERIFY(save);
+    const auto previous = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    const auto restore = qScopeGuard([&] { QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, previous); });
+    bool warningShown = false;
+    bool saveDialogShown = false;
+    QTimer handleDialogs;
+    connect(&handleDialogs, &QTimer::timeout, &window, [&] {
+        if (auto *message = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+            for (auto *button : message->buttons()) {
+                if (message->buttonRole(button) == QMessageBox::AcceptRole) {
+                    warningShown = true;
+                    button->click();
+                    return;
+                }
+            }
+            message->reject();
+        } else if (auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget())) {
+            saveDialogShown = true;
+            dialog->setDirectory(dir.path());
+            dialog->selectFile(exportedPath);
+            static_cast<QDialog *>(dialog)->accept();
+        }
+    });
+    handleDialogs.start(5);
+    save->trigger();
+    handleDialogs.stop();
+    QVERIFY(warningShown && saveDialogShown);
+    QVERIFY(editor->history()->isClean());
+    QFile original(originalPath);
+    QFile originalFixture(fixture);
+    QVERIFY(original.open(QIODevice::ReadOnly) && originalFixture.open(QIODevice::ReadOnly));
+    QCOMPARE(original.readAll(), originalFixture.readAll());
+    Workbook reopened;
+    QVERIFY2(readXlsx(exportedPath, reopened, error), qPrintable(error));
+    QCOMPARE(result(reopened, calculate(reopened), 0, u"C2"), Value::numeric(510.25));
+    QCOMPARE(reopened.sheets.first().cell({1, 3}).note, u"这是一条中文备注"_s);
+    QCOMPARE(reopened.sheets.first().validations.value(0).first, u"\"完成,待办\""_s);
+
+    const auto brokenPath = dir.filePath(u"broken.xls"_s);
+    QFile broken(brokenPath);
+    QVERIFY(broken.open(QIODevice::WriteOnly));
+    originalFixture.seek(0);
+    QCOMPARE(broken.write(originalFixture.read(520)), qsizetype(520));
+    broken.close();
+    QVERIFY(!readXls(brokenPath, reopened, error));
+    QCOMPARE(result(reopened, calculate(reopened), 0, u"C2"), Value::numeric(510.25));
+}
+
+void SpreadsheetTests::cancelWorkbookOpen()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QFile large(folder.filePath(u"large.csv"_s));
+    QVERIFY(large.open(QIODevice::WriteOnly));
+    const auto record = QByteArray("123,456,789,123,456,") + QByteArray(240, 'x') + '\n';
+    const auto data = record.repeated(160'000);
+    QCOMPARE(large.write(data), data.size());
+    large.close();
+
+    MainWindow window;
+    auto *editor = window.findChild<SpreadsheetEditor *>();
+    auto *view = window.findChild<SheetView *>();
+    QVERIFY(editor && view);
+    auto book = Workbook::blank();
+    book.sheets[0].setCell({0, 0}, Cell{.value = Value::numeric(42)});
+    editor->setWorkbook(std::move(book));
+    const auto selected = Range::parse(u"C3:D4");
+    view->selectRange(selected);
+    editor->history()->push(new QUndoCommand);
+    bool visibleAndEnabled = false;
+    bool showedProgress = false;
+    QTimer cancel;
+    connect(&cancel, &QTimer::timeout, &window, [&] {
+        if (auto *prompt = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+            if (auto *discard = prompt->button(QMessageBox::Discard))
+                discard->click();
+            return;
+        }
+        auto *dialog = window.findChild<QDialog *>(u"workbookLoadDialog"_s);
+        if (dialog && dialog->isVisible()) {
+            visibleAndEnabled = dialog->isEnabled();
+            const auto *stage = dialog->findChild<QLabel *>(u"workbookLoadStage"_s);
+            const auto *bar = dialog->findChild<QProgressBar *>(u"workbookLoadProgress"_s);
+            showedProgress = stage && !stage->text().isEmpty() && bar && bar->maximum() == 100 && bar->value() >= 0;
+            QTest::keyClick(dialog, Qt::Key_Escape);
+            cancel.stop();
+        }
+    });
+    cancel.start(10);
+    QVERIFY(!window.openPath(large.fileName()));
+    QVERIFY(visibleAndEnabled && showedProgress);
+    QCOMPARE(view->selectedRange(), selected);
+    QCOMPARE(editor->workbook().sheets.at(0).cell({0, 0}).value.number, 42.0);
+    QVERIFY(!editor->history()->isClean());
+
+    const auto small = folder.filePath(u"small.xlsx"_s);
+    auto replacement = Workbook::blank();
+    replacement.sheets[0].setCell({0, 0}, Cell{.value = Value::numeric(5)});
+    replacement.sheets[0].setCell({0, 1}, Cell{.formula = u"A1+2"_s});
+    QString error;
+    QVERIFY2(writeXlsx(small, replacement, calculate(replacement), error), qPrintable(error));
+    editor->history()->setClean();
+    QVERIFY(window.openPath(small));
+    QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+    QApplication::processEvents();
+    QCOMPARE(editor->workbook().filePath, small);
+    QCOMPARE(calculatedValue(editor->workbook().sheets.at(0).cell({0, 1}), editor->results(), 0, {0, 1}).number, 7.0);
+}
+
+void SpreadsheetTests::filterLargeValueList()
+{
+    SpreadsheetEditor editor;
+    editor.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&editor));
+    auto *view = editor.findChild<SheetView *>();
+    QVERIFY(view);
+    constexpr int LastRow = 12'001;
+    auto book = Workbook::blank();
+    auto &sheet = book.sheets.first();
+    constexpr int LastColumn = 16;
+    const Range data{{0, 0}, {LastRow, LastColumn}};
+    for (int column = 0; column <= LastColumn; ++column)
+        sheet.setCell({0, column}, Cell{.value = Value::string(columnName(column))});
+    sheet.hiddenRows.insert(2);
+    sheet.rowHeights[LastRow] = 44;
+    for (int row = 1; row <= LastRow; ++row)
+        sheet.setCell({row, 0}, Cell{.value = Value::numeric(row)});
+    editor.setWorkbook(book);
+    view->selectRange(Range::parse(u"A1"));
+
+    bool found = false;
+    bool listedLargeColumn = false;
+    QTimer::singleShot(0, &editor, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog)
+            return;
+        const auto *items = dialog->findChild<QListView *>(u"filterValues"_s);
+        auto *search = dialog->findChild<QLineEdit *>();
+        auto *all = dialog->findChild<QCheckBox *>();
+        if (!items || !search || !all) {
+            dialog->reject();
+            return;
+        }
+        listedLargeColumn = items->model()->rowCount() == LastRow;
+        search->setText(QString::number(LastRow));
+        found = items->model()->rowCount() == 1 && items->model()->index(0, 0).data().toString() == QString::number(LastRow);
+        all->click();
+        dialog->accept();
+    });
+    editor.filterSelection();
+    QVERIFY(listedLargeColumn && found);
+    QCOMPARE(editor.workbook().sheets.first().filter.range, data);
+    QVERIFY(view->isRowHidden(LastRow));
+    QVERIFY(view->isRowHidden(2));
+    QVERIFY(!view->isRowHidden(LastRow - 1));
+    QCOMPARE(editor.history()->count(), 2);
+
+    const Range selected{{3, 1}, {5, 2}};
+    view->selectRange(selected);
+    editor.history()->undo();
+    QCOMPARE(view->selectedRange(), selected);
+    QVERIFY(!view->isRowHidden(LastRow));
+    QVERIFY(view->isRowHidden(2));
+    QCOMPARE(view->rowHeight(LastRow), 44);
+    editor.history()->redo();
+    QVERIFY(view->isRowHidden(LastRow));
+    editor.clearFilter();
+    QVERIFY(!view->isRowHidden(LastRow));
+    QVERIFY(view->isRowHidden(2));
+    QCOMPARE(view->rowHeight(LastRow), 44);
+}
+
+void SpreadsheetTests::conditionalRuleManagerRoundTrip()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    auto book = Workbook::blank();
+    enter(book, 0, u"B2", u"5"_s);
+    enter(book, 0, u"B3", u"1"_s);
+    enter(book, 0, u"A3", u"1"_s);
+    auto &sheet = book.sheets.first();
+    const auto area = Range::parse(u"A2:A4");
+    const auto highlight = QColor(u"#fce0e4"_s);
+    const auto alternate = QColor(u"#fff099"_s);
+    sheet.conditionalFormats = {
+        {.range = area, .kind = ConditionalFormat::Kind::Equal, .first = 1, .fill = alternate},
+        {.range = Range::parse(u"F1"), .kind = ConditionalFormat::Kind::Greater, .first = 12},
+    };
+
+    SpreadsheetEditor editor;
+    editor.setWorkbook(book);
+    auto *view = editor.findChild<SheetView *>();
+    auto *model = editor.findChild<SheetModel *>();
+    QVERIFY(view && model);
+    view->selectRange(area);
+    bool edited = false;
+    QTimer::singleShot(0, &editor, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog)
+            return;
+        auto *type = dialog->findChild<QComboBox *>(u"conditionalType"_s);
+        auto *formula = dialog->findChild<QLineEdit *>(u"conditionalOperand"_s);
+        auto *stop = dialog->findChild<QCheckBox *>(u"conditionalStop"_s);
+        if (!type || !formula || !stop) {
+            dialog->reject();
+            return;
+        }
+        edited = true;
+        type->setCurrentText(uiText(u"使用公式"));
+        formula->setText(u"=$B2>3"_s);
+        stop->setChecked(true);
+        dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+    });
+    editor.newCondition();
+    QVERIFY(edited);
+    QCOMPARE(editor.workbook().sheets.first().conditionalFormats.size(), 3);
+    QCOMPARE(model->displayStyle({1, 0}).background, highlight);
+    QCOMPARE(model->displayStyle({2, 0}).background, alternate);
+
+    bool scoped = false;
+    bool reordered = false;
+    QTimer::singleShot(0, &editor, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog)
+            return;
+        auto *list = dialog->findChild<QListWidget *>(u"conditionalRules"_s);
+        auto *scope = dialog->findChild<QComboBox *>(u"conditionalScope"_s);
+        if (!list || !scope) {
+            dialog->reject();
+            return;
+        }
+        scoped = list->count() == 2;
+        scope->setCurrentIndex(1);
+        for (auto *button : dialog->findChildren<QPushButton *>()) {
+            if (button->text() == uiText(u"下移") && button->isEnabled()) {
+                button->click();
+                reordered = list->count() == 3 && list->currentRow() == 1;
+                break;
+            }
+        }
+        dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+    });
+    editor.manageConditions();
+    QVERIFY(scoped && reordered);
+    QCOMPARE(editor.workbook().sheets.first().conditionalFormats.first().kind, ConditionalFormat::Kind::Equal);
+    editor.history()->undo();
+
+    const auto path = dir.filePath(u"conditional.xlsx"_s);
+    QString error;
+    QVERIFY2(writeXlsx(path, editor.workbook(), editor.results(), error), qPrintable(error));
+    Workbook reopened;
+    QVERIFY2(readXlsx(path, reopened, error), qPrintable(error));
+    QVERIFY(reopened.compatibility.isEmpty());
+    const auto &saved = reopened.sheets.first().conditionalFormats.first();
+    QCOMPARE(saved.kind, ConditionalFormat::Kind::Expression);
+    QCOMPARE(saved.range, area);
+    QCOMPARE(saved.formula, u"$B2>3"_s);
+    QVERIFY(saved.stopIfTrue);
+    editor.setWorkbook(reopened);
+    QCOMPARE(model->displayStyle({1, 0}).background, highlight);
+    QCOMPARE(model->displayStyle({2, 0}).background, alternate);
+
+    QCOMPARE(reopened.shiftSheet(0, Sheet::Axis::Row, 0, 1), Sheet::ShiftResult::Changed);
+    QCOMPARE(reopened.sheets.first().conditionalFormats.first().range, Range::parse(u"A3:A5"));
+    QCOMPARE(reopened.sheets.first().conditionalFormats.first().formula, u"$B3>3"_s);
+    QCOMPARE(reopened.shiftSheet(0, Sheet::Axis::Row, 2, -1), Sheet::ShiftResult::Changed);
+    QCOMPARE(reopened.sheets.first().conditionalFormats.first().range, Range::parse(u"A3:A4"));
+    QCOMPARE(reopened.sheets.first().conditionalFormats.first().formula, u"$B3>3"_s);
+
+    auto priority = book;
+    auto &rules = priority.sheets.first().conditionalFormats;
+    auto lower = rules.first();
+    lower.foreground = QColor(u"#123456"_s);
+    auto upper = lower;
+    upper.fill = highlight;
+    upper.foreground = QColor{};
+    upper.stopIfTrue = true;
+    rules = {upper, lower};
+    editor.setWorkbook(priority);
+    QCOMPARE(model->displayStyle({2, 0}).background, highlight);
+    QVERIFY(!model->displayStyle({2, 0}).foreground.isValid());
+    rules.first().stopIfTrue = false;
+    editor.setWorkbook(priority);
+    QCOMPARE(model->displayStyle({2, 0}).foreground, lower.foreground);
+}
+
+void SpreadsheetTests::typedFiltersRoundTrip()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    auto book = Workbook::blank();
+    book.date1904 = true;
+    auto &sheet = book.sheets.first();
+    sheet.filter.range = Range::parse(u"A1:B7");
+    const int style = book.registerStyle(CellStyle{.numberFormat = u"yyyy-mm-dd hh:mm"_s});
+    const auto march = *excelDateSerial(QDate(2025, 3, 1), true);
+    const auto april = *excelDateSerial(QDate(2025, 4, 1), true);
+    sheet.setCell({1, 0}, Cell{.value = Value::numeric(0.25)});
+    sheet.setCell({2, 0}, Cell{.value = Value::numeric(0.75)});
+    sheet.setCell({3, 0}, Cell{.value = Value::string(u"0.75"_s)});
+    sheet.setCell({4, 0}, Cell{.value = Value::numeric(0.9)});
+    sheet.setCell({5, 0}, Cell{.value = Value::numeric(0.65)});
+    sheet.setCell({6, 0}, Cell{.value = Value::numeric(0.65)});
+    for (const auto &[row, date] : {std::pair{1, march}, {2, april - 0.25}, {3, march + 9}, {4, april}, {5, march}})
+        sheet.setCell({row, 1}, Cell{.value = Value::numeric(date), .style = style});
+    const auto path = dir.filePath(u"custom-filters.xlsx"_s);
+    QString error;
+    QVERIFY2(writeXlsx(path, book, calculate(book), error), qPrintable(error));
+    MainWindow window;
+    QVERIFY(window.openPath(path));
+    auto *widget = window.findChild<SpreadsheetEditor *>();
+    QVERIFY(widget);
+    auto &editor = *widget;
+    const auto configure = [&](int column, int mode, const QString &operation, const QString &first, const QString &second = {}) {
+        bool applied = false;
+        QTimer::singleShot(0, &editor, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog)
+                return;
+            auto *type = dialog->findChild<QComboBox *>(u"filterMode"_s);
+            auto *op = dialog->findChild<QComboBox *>(u"filterOperator1"_s);
+            auto *left = dialog->findChild<QLineEdit *>(u"filterOperand1"_s);
+            auto *right = dialog->findChild<QLineEdit *>(u"filterOperand2"_s);
+            if (!type || !op || !left || !right) {
+                dialog->reject();
+                return;
+            }
+            type->setCurrentIndex(mode);
+            const int index = op->findData(operation);
+            if (index < 0) {
+                dialog->reject();
+                return;
+            }
+            op->setCurrentIndex(index);
+            left->setText(first);
+            right->setText(second);
+            applied = true;
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+        });
+        editor.filterConditions(column);
+        return applied;
+    };
+    QVERIFY(configure(0, 1, u"greaterThanOrEqual"_s, u"50%"_s));
+    QVERIFY(configure(1, 2, u"between"_s, u"2025-03-01"_s, u"2025-03-31"_s));
+    const QSet<int> expected{1, 3, 4, 6};
+    const auto verify = [&](const Workbook &candidate) {
+        QCOMPARE(filteredRows(candidate.sheets.first(), calculate(candidate), 0, {}, candidate.date1904), expected);
+    };
+    verify(editor.workbook());
+    QAction *save = nullptr;
+    for (auto *action : window.findChildren<QAction *>()) {
+        if (action->shortcut() == QKeySequence::Save)
+            save = action;
+    }
+    QVERIFY(save && !editor.history()->isClean());
+    bool unexpectedDialog = false;
+    QTimer rejectUnexpected;
+    connect(&rejectUnexpected, &QTimer::timeout, &window, [&] {
+        if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+            unexpectedDialog = true;
+            dialog->reject();
+        }
+    });
+    rejectUnexpected.start(1);
+    save->trigger();
+    rejectUnexpected.stop();
+    QVERIFY(editor.history()->isClean() && !unexpectedDialog);
+    Workbook reopened;
+    QVERIFY2(readXlsx(path, reopened, error), qPrintable(error));
+    QVERIFY(reopened.compatibility.isEmpty());
+    QCOMPARE(reopened.sheets.first().filter, editor.workbook().sheets.first().filter);
+    verify(reopened);
+
+    QVERIFY(configure(1, 2, u"equal"_s, u"2025-03"_s));
+    QCOMPARE(editor.workbook().sheets.first().filter.conditions.value(1).criteria.size(), 2);
+    verify(editor.workbook());
+    auto groupedBook = editor.workbook();
+    auto &groupFilter = groupedBook.sheets.first().filter;
+    groupFilter.clearColumn(1);
+    groupFilter.dates[1] = {{2025, 3, 0}};
+    const auto grouped = dir.filePath(u"date-group.xlsx"_s);
+    QVERIFY2(writeXlsx(grouped, groupedBook, calculate(groupedBook), error), qPrintable(error));
+    QVERIFY2(readXlsx(grouped, reopened, error), qPrintable(error));
+    QVERIFY(reopened.compatibility.isEmpty());
+    QCOMPARE(reopened.sheets.first().filter.dates.value(1), (QList<DateFilterGroup>{{2025, 3, 0}}));
+    verify(reopened);
+    QCOMPARE(reopened.shiftSheet(0, Sheet::Axis::Column, 0, 1), Sheet::ShiftResult::Changed);
+    QVERIFY(reopened.sheets.first().filter.dates.contains(2));
+}
+
+void SpreadsheetTests::validationMessagesRoundTrip()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    SpreadsheetEditor editor;
+    auto *view = editor.findChild<SheetView *>();
+    auto *prompt = editor.findChild<QLabel *>(u"validationPrompt"_s);
+    QVERIFY(view && prompt);
+    const auto area = Range::parse(u"B2:B3");
+    view->selectRange(area);
+    const auto title = u"填写状态"_s;
+    const auto body = u"请选择以下状态。\n保留文本 _x000A_。"_s;
+    const auto warning = u"请确认你输入的状态。\n仍要使用时可以继续。"_s;
+    bool configured = false;
+    QTimer::singleShot(0, &editor, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog)
+            return;
+        auto *type = dialog->findChild<QComboBox *>(u"validationType"_s);
+        auto *enable = dialog->findChild<QCheckBox *>(u"validationShowPrompt"_s);
+        if (!type || !enable) {
+            dialog->reject();
+            return;
+        }
+        type->setCurrentIndex(type->findData(u"list"_s));
+        dialog->findChild<QLineEdit *>(u"validationFirst"_s)->setText(u"完成,待办"_s);
+        enable->setChecked(true);
+        dialog->findChild<QLineEdit *>(u"validationPromptTitle"_s)->setText(title);
+        dialog->findChild<QPlainTextEdit *>(u"validationPromptText"_s)->setPlainText(body);
+        auto *alert = dialog->findChild<QComboBox *>(u"validationAlertStyle"_s);
+        alert->setCurrentIndex(alert->findData(u"warning"_s));
+        dialog->findChild<QLineEdit *>(u"validationErrorTitle"_s)->setText(u"状态不在列表"_s);
+        dialog->findChild<QPlainTextEdit *>(u"validationErrorText"_s)->setPlainText(warning);
+        configured = true;
+        dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+    });
+    editor.dataValidationDialog();
+    QVERIFY(configured);
+    QVERIFY(!prompt->isHidden());
+    QCOMPARE(prompt->text(), title + u'\n' + body);
+    QString error;
+    const auto path = dir.filePath(u"validation.xlsx"_s);
+    QVERIFY2(writeXlsx(path, editor.workbook(), editor.results(), error), qPrintable(error));
+    Workbook reopened;
+    QVERIFY2(readXlsx(path, reopened, error), qPrintable(error));
+    QCOMPARE(reopened.sheets.first().validations, editor.workbook().sheets.first().validations);
+    editor.setWorkbook(reopened);
+    QVERIFY(prompt->isHidden());
+    view->selectRange(Range::parse(u"B3"));
+    QVERIFY(!prompt->isHidden());
+    QCOMPARE(prompt->text(), title + u'\n' + body);
+    auto *formula = editor.findChild<QLineEdit *>(u"formulaInput"_s);
+    QVERIFY(formula);
+    formula->setText(u"自由值"_s);
+    formula->setModified(true);
+    bool warned = false;
+    QTimer::singleShot(0, &editor, [&] {
+        if (auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+            warned = dialog->text().startsWith(u"状态不在列表") && dialog->text().contains(warning);
+            dialog->button(QMessageBox::Yes)->click();
+        }
+    });
+    QVERIFY(editor.finishEditing(true));
+    QVERIFY(warned);
+    QCOMPARE(editor.workbook().sheets.first().cell({2, 1}).value, Value::string(u"自由值"_s));
+
+    auto disabled = editor.workbook();
+    disabled.sheets.first().validations.first().showPrompt = false;
+    QVERIFY2(writeXlsx(path, disabled, calculate(disabled), error), qPrintable(error));
+    QVERIFY2(readXlsx(path, reopened, error), qPrintable(error));
+    editor.setWorkbook(reopened);
+    view->selectRange(area);
+    QVERIFY(prompt->isHidden());
+    QCOMPARE(reopened.sheets.first().validations.first().prompt, body);
+}
+
+void SpreadsheetTests::saveValidatesPendingInput()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto path = dir.filePath(u"validated.xlsx"_s);
+    auto book = Workbook::blank();
+    enter(book, 0, u"A1", u"2"_s);
+    book.sheets.first().validations = {
+        {.range = Range::parse(u"A1"), .type = u"whole"_s, .first = u"1"_s, .second = u"20"_s,
+         .errorStyle = u"stop"_s, .showError = true},
+    };
+    QString error;
+    QVERIFY2(writeXlsx(path, book, calculate(book), error), qPrintable(error));
+    MainWindow window;
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QVERIFY(window.openPath(path));
+    auto *grid = window.findChild<SheetView *>();
+    auto *editor = window.findChild<SpreadsheetEditor *>();
+    auto *formula = window.findChild<QLineEdit *>(u"formulaInput"_s);
+    auto *modified = window.findChild<QLabel *>(u"unsavedChanges"_s);
+    QAction *save = nullptr;
+    QAction *newBook = nullptr;
+    for (auto *action : window.findChildren<QAction *>()) {
+        if (action->shortcut() == QKeySequence::Save)
+            save = action;
+        if (action->shortcut() == QKeySequence::New)
+            newBook = action;
+    }
+    QVERIFY(grid && editor && formula && modified && save && newBook);
+    QVERIFY(modified->isHidden() && !window.isWindowModified());
+
+    bool closeBlocked = false;
+    bool openBlocked = false;
+    int alerts = 0;
+    QTimer dismiss;
+    connect(&dismiss, &QTimer::timeout, &window, [&] {
+        auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (!dialog)
+            return;
+        dismiss.stop();
+        ++alerts;
+        closeBlocked = !window.close();
+        openBlocked = !window.openPath(path);
+        dialog->reject();
+    });
+
+    formula->setFocus();
+    formula->selectAll();
+    QTest::keyClicks(formula, "99");
+    QTRY_VERIFY(window.isWindowModified() && !modified->isHidden());
+    QVERIFY(editor->history()->isClean());
+    dismiss.start(5);
+    save->trigger();
+    dismiss.stop();
+    QCOMPARE(alerts, 1);
+    QVERIFY(closeBlocked && openBlocked && window.isVisible());
+    QCOMPARE(formula->text(), u"99"_s);
+    QVERIFY(formula->isModified() && !modified->isHidden());
+    Workbook reopened;
+    QVERIFY2(readXlsx(path, reopened, error), qPrintable(error));
+    QCOMPARE(reopened.sheets.first().cell({0, 0}).value, Value::numeric(2));
+    QToolButton *cancelInput = nullptr;
+    for (auto *button : window.findChildren<QToolButton *>()) {
+        if (button->accessibleName() == uiText(u"取消输入"))
+            cancelInput = button;
+    }
+    QVERIFY(cancelInput);
+    cancelInput->click();
+    QTRY_VERIFY(modified->isHidden() && !window.isWindowModified());
+
+    grid->editCurrentCell();
+    auto *inlineEdit = grid->findChild<QLineEdit *>(u"cellEdit"_s);
+    QVERIFY(inlineEdit);
+    inlineEdit->selectAll();
+    QTest::keyClicks(inlineEdit, "70");
+    QTRY_VERIFY(window.isWindowModified() && !modified->isHidden());
+    dismiss.start(5);
+    newBook->trigger();
+    dismiss.stop();
+    QCOMPARE(alerts, 2);
+    QVERIFY(inlineEdit->isVisible());
+    QCOMPARE(inlineEdit->text(), u"70"_s);
+    QCOMPARE(editor->workbook().sheets.first().cell({0, 0}).value, Value::numeric(2));
+
+    inlineEdit->selectAll();
+    QTest::keyClicks(inlineEdit, "7");
+    save->trigger();
+    QVERIFY(editor->history()->isClean());
+    QTRY_VERIFY(!window.isWindowModified() && modified->isHidden());
+    QVERIFY2(readXlsx(path, reopened, error), qPrintable(error));
+    QCOMPARE(reopened.sheets.first().cell({0, 0}).value, Value::numeric(7));
+
+    editor->history()->undo();
+    QVERIFY(window.isWindowModified());
+    editor->history()->redo();
+    QVERIFY(!window.isWindowModified());
+}
+
+void SpreadsheetTests::preserveUnsavedChangesOnFailedSave()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto path = dir.filePath(u"input.csv"_s);
+    const auto copy = dir.filePath(u"recovered.csv"_s);
+    const auto writeInput = [&](const QByteArray &data) {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+    };
+    QVERIFY(writeInput("2,original\n"));
+    MainWindow window;
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QVERIFY(window.openPath(path));
+    auto *editor = window.findChild<SpreadsheetEditor *>();
+    auto *formula = window.findChild<QLineEdit *>(u"formulaInput"_s);
+    auto *modified = window.findChild<QLabel *>(u"unsavedChanges"_s);
+    QAction *saveAs = nullptr;
+    for (auto *action : window.findChildren<QAction *>()) {
+        if (action->shortcut() == QKeySequence::SaveAs)
+            saveAs = action;
+    }
+    QVERIFY(editor && formula && modified && saveAs);
+    formula->setFocus();
+    formula->selectAll();
+    QTest::keyClicks(formula, "42");
+    QVERIFY(writeInput("8,external\n"));
+
+    const bool nativeDialogs = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    const auto restore = qScopeGuard([&] { QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, nativeDialogs); });
+    auto choice = QMessageBox::Cancel;
+    bool promptSeen = false;
+    bool conflictSeen = false;
+    bool exportCopy = false;
+    QTimer dialogs;
+    connect(&dialogs, &QTimer::timeout, &window, [&] {
+        if (auto *message = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+            if (auto *button = message->button(choice); button && message->button(QMessageBox::Discard)) {
+                promptSeen = message->text().contains(u"input.csv");
+                button->click();
+            } else {
+                conflictSeen = message->text().contains(u"其他程序");
+                message->reject();
+            }
+        } else if (auto *file = qobject_cast<QFileDialog *>(QApplication::activeModalWidget())) {
+            if (exportCopy) {
+                file->selectFile(copy);
+                static_cast<QDialog *>(file)->accept();
+            } else {
+                file->reject();
+            }
+        }
+    });
+    dialogs.start(5);
+    QVERIFY(!window.close());
+    QVERIFY(promptSeen && !conflictSeen && window.isVisible() && window.isWindowModified());
+    QCOMPARE(editor->workbook().sheets.first().cell({0, 0}).value, Value::numeric(42));
+
+    choice = QMessageBox::Save;
+    QVERIFY(!window.close());
+    QVERIFY(conflictSeen && window.isVisible() && !modified->isHidden());
+    QCOMPARE(editor->workbook().sheets.first().cell({0, 0}).value, Value::numeric(42));
+    QFile original(path);
+    QVERIFY(original.open(QIODevice::ReadOnly));
+    QCOMPARE(original.readAll(), QByteArray("8,external\n"));
+
+    saveAs->trigger(); // Cancelling Save As preserves the edit and its dirty state.
+    QVERIFY(window.isWindowModified());
+    exportCopy = true;
+    saveAs->trigger();
+    dialogs.stop();
+    QFile recovered(copy);
+    QVERIFY(recovered.open(QIODevice::ReadOnly));
+    QCOMPARE(recovered.readAll(), QByteArray("42,original\n"));
+    QVERIFY(editor->history()->isClean() && !window.isWindowModified() && modified->isHidden());
+    QVERIFY(window.close());
+}
+
+void SpreadsheetTests::directionalFillAndFilteredRows()
+{
+    MainWindow window;
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *editor = window.findChild<SpreadsheetEditor *>();
+    auto *view = window.findChild<SheetView *>();
+    QVERIFY(editor && view);
+    auto book = Workbook::blank();
+    enter(book, 0, u"A1", u"Flag"_s);
+    enter(book, 0, u"A2", u"Y"_s);
+    enter(book, 0, u"A3", u"N"_s);
+    enter(book, 0, u"A4", u"Y"_s);
+    enter(book, 0, u"B2", u"=$D2+E$1"_s);
+    enter(book, 0, u"B3", u"hidden"_s);
+    auto &sheet = book.sheets.first();
+    sheet.filter.range = Range::parse(u"A1:B4");
+    sheet.filter.values[0] = {u"Y"_s};
+    auto source = sheet.cell({1, 1});
+    CellStyle style;
+    style.bold = true;
+    source.style = book.registerStyle(style);
+    sheet.setCell({1, 1}, source);
+    editor->setWorkbook(book);
+    QVERIFY(view->isRowHidden(2));
+
+    view->selectRange(Range::parse(u"B2:B4"));
+    editor->focusGrid();
+    QTest::keyClick(view, Qt::Key_D, Qt::ControlModifier);
+    const auto active = [editor]() -> const Sheet & { return editor->workbook().sheets.first(); };
+    QCOMPARE(active().cell({3, 1}).formula, u"$D4+E$1"_s);
+    QCOMPARE(active().cell({2, 1}).value, Value::string(u"hidden"_s));
+    QVERIFY(editor->workbook().style(active().cell({3, 1}).style).bold);
+    QCOMPARE(editor->history()->count(), 1);
+
+    view->selectRange(Range::parse(u"C4"));
+    editor->focusGrid();
+    QTest::keyClick(view, Qt::Key_R, Qt::ControlModifier);
+    QCOMPARE(active().cell({3, 2}).formula, u"$D4+F$1"_s);
+    QCOMPARE(editor->history()->count(), 2);
+    editor->history()->undo();
+    editor->history()->undo();
+    QVERIFY(!active().cell({3, 1}).hasContent() && !active().cell({3, 2}).hasContent());
+
+    view->selectRange(Range::parse(u"B4"));
+    editor->fillDown();
+    QCOMPARE(active().cell({3, 1}).formula, u"$D4+E$1"_s);
+    QCOMPARE(active().cell({2, 1}).value, Value::string(u"hidden"_s));
+    editor->history()->undo();
+
+    book.protectedDocument = true;
+    editor->setWorkbook(book);
+    view->selectRange(Range::parse(u"B2:C4"));
+    editor->fillDown();
+    editor->fillRight();
+    QVERIFY(editor->history()->isClean());
+    QCOMPARE(editor->workbook().sheets.first().cell({3, 1}).value, Value{});
+}
+
+void SpreadsheetTests::batchInputAndValidation()
+{
+    SpreadsheetEditor editor;
+    editor.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&editor));
+    auto *view = editor.findChild<SheetView *>();
+    auto *formula = editor.findChild<QLineEdit *>(u"formulaInput"_s);
+    QVERIFY(view && formula);
+    auto book = Workbook::blank();
+    enter(book, 0, u"A2", u"10"_s);
+    enter(book, 0, u"A3", u"20"_s);
+    enter(book, 0, u"A4", u"30"_s);
+    enter(book, 0, u"B1", u"1"_s);
+    enter(book, 0, u"C1", u"2"_s);
+    enter(book, 0, u"C3", u"hidden"_s);
+    enter(book, 0, u"D2", u"Y"_s);
+    enter(book, 0, u"D3", u"N"_s);
+    enter(book, 0, u"D4", u"Y"_s);
+    auto &sheet = book.sheets.first();
+    sheet.filter.range = Range::parse(u"D1:D4");
+    sheet.filter.values[3] = {u"Y"_s};
+    CellStyle asText;
+    asText.numberFormat = u"@"_s;
+    sheet.setCell({3, 2}, Cell{.style = book.registerStyle(asText)});
+    const auto block = Range::parse(u"B2:C4");
+    editor.setWorkbook(book);
+    view->selectRange(block);
+    // Start editing from the grid with a real keystroke, as when typing over a selection.
+    QTest::keyClick(view, Qt::Key_Equal);
+    auto *inlineEdit = qobject_cast<QLineEdit *>(QApplication::focusWidget());
+    QVERIFY(inlineEdit && inlineEdit->objectName() == u"cellEdit");
+    inlineEdit->selectAll();
+    QTest::keyClicks(inlineEdit, "=$A2+B$1");
+    QTest::keyClick(inlineEdit, Qt::Key_Return, Qt::ControlModifier);
+    const auto active = [&editor]() -> const Sheet & { return editor.workbook().sheets.first(); };
+    QCOMPARE(view->selectedRange(), block);
+    QCOMPARE(active().cell({1, 1}).formula, u"$A2+B$1"_s);
+    QCOMPARE(active().cell({3, 1}).formula, u"$A4+B$1"_s);
+    QCOMPARE(active().cell({3, 2}).value, Value::string(u"=$A2+B$1"_s));
+    QCOMPARE(active().cell({2, 2}).value, Value::string(u"hidden"_s));
+    QCOMPARE(result(editor.workbook(), editor.results(), 0, u"C2"), Value::numeric(12));
+    QCOMPARE(editor.history()->count(), 1);
+    editor.history()->undo();
+    QVERIFY(!active().cell({1, 1}).hasContent() && !active().cell({3, 2}).hasContent());
+    editor.history()->redo();
+    QCOMPARE(result(editor.workbook(), editor.results(), 0, u"B4"), Value::numeric(31));
+    editor.history()->undo();
+
+    view->selectRanges({block, Range::parse(u"E4")}, {1, 1}, {3, 4});
+    formula->setFocus();
+    formula->selectAll();
+    QTest::keyClicks(formula, "=$A2+1");
+    QInputMethodEvent preedit(u"zhong"_s, {});
+    QApplication::sendEvent(formula, &preedit);
+    QTest::keyClick(formula, Qt::Key_Return, Qt::ControlModifier);
+    QVERIFY(editor.history()->isClean() && formula->isModified());
+    QInputMethodEvent clearPreedit;
+    QApplication::sendEvent(formula, &clearPreedit);
+    QTest::keyClick(formula, Qt::Key_Enter, Qt::ControlModifier | Qt::KeypadModifier);
+    QCOMPARE(active().cell({3, 4}).formula, u"$A4+1"_s);
+    QCOMPARE(view->selectedRanges().size(), 2);
+    editor.history()->undo();
+    QVERIFY(!active().cell({3, 4}).hasContent());
+
+    sheet.validations = {{.range = Range::parse(u"B4"), .type = u"whole"_s, .operation = u"lessThan"_s, .first = u"10"_s}};
+    enter(book, 0, u"B2", u"42"_s);
+    editor.setWorkbook(book);
+    view->selectRange(block);
+    int validationAlerts = 0;
+    QTimer dismiss;
+    connect(&dismiss, &QTimer::timeout, &editor, [&] {
+        if (auto *message = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+            ++validationAlerts;
+            message->reject();
+        }
+    });
+    dismiss.start(5);
+    editor.fillDown();
+    QCOMPARE(validationAlerts, 1);
+    QVERIFY(editor.history()->isClean());
+
+    formula->setFocus();
+    formula->selectAll();
+    QTest::keyClicks(formula, "20");
+    QTest::keyClick(formula, Qt::Key_Return, Qt::ControlModifier);
+    dismiss.stop();
+    QCOMPARE(validationAlerts, 2);
+    QCOMPARE(formula->text(), u"20"_s);
+    QVERIFY(formula->isModified());
+    QVERIFY(editor.history()->isClean());
+    QCOMPARE(editor.workbook().sheets.first().cell({1, 1}).value, Value::numeric(42));
+    QVERIFY(!editor.workbook().sheets.first().cell({3, 1}).hasContent());
+
+    // The dialog uses the same transaction and leaves the filtered-out cell untouched.
+    formula->setText(u"42"_s);
+    view->selectRange(Range::parse(u"C2:C4"));
+    bool opened = false;
+    QTimer::singleShot(0, &editor, [&] {
+        auto *dialog = qobject_cast<QInputDialog *>(QApplication::activeModalWidget());
+        if (dialog) {
+            opened = true;
+            dialog->setTextValue(u"批量"_s);
+            dialog->accept();
+        }
+    });
+    editor.inputSelectionDialog();
+    QVERIFY(opened);
+    QCOMPARE(active().cell({1, 2}).value, Value::string(u"批量"_s));
+    QCOMPARE(active().cell({2, 2}).value, Value::string(u"hidden"_s));
+    QCOMPARE(active().cell({3, 2}).value, Value::string(u"批量"_s));
+    QCOMPARE(editor.history()->count(), 1);
+}
+
+void SpreadsheetTests::copyVisibleCellsWithFormulas()
+{
+    SpreadsheetEditor editor;
+    auto *view = editor.findChild<SheetView *>();
+    QVERIFY(view);
+    auto book = Workbook::blank();
+    auto &sheet = book.sheets.first();
+    sheet.filter.range = Range::parse(u"A1:D5");
+    sheet.filter.values[0] = {u"Y"_s};
+    sheet.hiddenRows.insert(3);
+    sheet.hiddenColumns.insert(2);
+    for (int row = 1; row <= 4; ++row) {
+        const auto n = QString::number(row + 1);
+        enter(book, 0, u'A' + n, row == 2 ? u"N"_s : u"Y"_s);
+        enter(book, 0, u'B' + n, QString::number(10 * row));
+        enter(book, 0, u'C' + n, u"private"_s);
+        enter(book, 0, u'D' + n, u"=B"_s + n);
+    }
+    editor.setWorkbook(book);
+    view->selectRange(Range::parse(u"A2:D5"));
+    editor.copy();
+    const auto visible = u"Y\t10\t10\nY\t40\t40"_s;
+    QCOMPARE(QApplication::clipboard()->text(), visible);
+    const auto active = [&editor]() -> const Sheet & { return editor.workbook().sheets.first(); };
+
+    view->selectRange(Range::parse(u"F8"));
+    editor.paste();
+    QCOMPARE(active().cell({7, 7}).formula, u"F8"_s);
+    QCOMPARE(active().cell({8, 7}).formula, u"F9"_s);
+    QCOMPARE(active().cell({8, 6}).value, Value::numeric(40));
+    QVERIFY(!active().cell({9, 7}).hasContent());
+    editor.history()->undo();
+
+    view->selectRange(Range::parse(u"F10"));
+    editor.pasteSpecial(SpreadsheetEditor::PasteMode::Transpose);
+    QCOMPARE(active().cell({11, 6}).formula, u"E12"_s);
+    editor.history()->undo();
+
+    view->selectRange(Range::parse(u"C2:C5"));
+    editor.copyVisibleCells();
+    QCOMPARE(QApplication::clipboard()->text(), visible);
+
+    sheet.filter = {};
+    editor.setWorkbook(book);
+    view->selectRange(Range::parse(u"A2:D5"));
+    editor.copy();
+    QVERIFY(QApplication::clipboard()->text().contains(u"private"));
+    editor.copyVisibleCells();
+    QCOMPARE(QApplication::clipboard()->text(), u"Y\t10\t10\nN\t20\t20\nY\t40\t40"_s);
+}
+
 void SpreadsheetTests::roundTrip()
 {
     auto book = Workbook::blank();
@@ -623,7 +1681,7 @@ void SpreadsheetTests::sharedFormulaAndCompatibility()
     QCOMPARE(book.sheets.at(0).cell({1, 1}).formula, u"A2*2"_s);
     QCOMPARE(result(book, calculate(book), 0, u"B2"), Value::numeric(22));
     QVERIFY(book.compatibility.contains(u"拆分窗格"_s));
-    QVERIFY(book.compatibility.contains(u"高级筛选或排序设置"_s));
+    QCOMPARE(book.sheets.at(0).filter.conditions.value(0).criteria.first().operand, u"3"_s);
     parts[u"xl/worksheets/sheet1.xml"_s].replace("</sheetData>", "</sheetData><sheetProtection sheet=\"1\"/>");
     QVERIFY2(writeZip(path, parts, error), qPrintable(error));
     QVERIFY2(readXlsx(path, book, error), qPrintable(error));
@@ -1838,6 +2896,109 @@ void SpreadsheetTests::dataRibbonCommands()
     QCOMPARE(editor->workbook().sheets.first().charts.size(), 1);
 }
 
+void SpreadsheetTests::expandedDataTools()
+{
+    auto book = Workbook::blank();
+    enter(book, 0, u"A1", u"Region"_s);
+    enter(book, 0, u"A2", u"North"_s);
+    enter(book, 0, u"A3", u"South"_s);
+    enter(book, 0, u"A4", u"Northeast"_s);
+    enter(book, 0, u"B1", u"Amount"_s);
+    enter(book, 0, u"B2", u"10"_s);
+    enter(book, 0, u"B3", u"22"_s);
+    enter(book, 0, u"B4", u"20"_s);
+    enter(book, 0, u"F1", u"00123,值"_s);
+    enter(book, 0, u"H1", u"Yes"_s);
+    enter(book, 0, u"H2", u"No"_s);
+    auto &sheet = book.sheets[0];
+    sheet.filter.range = Range::parse(u"A1:B4");
+    sheet.filter.conditions[0] = {.criteria = {{u"equal"_s, u"North*"_s}}};
+    sheet.filter.conditions[1] = {.criteria = {{u"greaterThanOrEqual"_s, u"10"_s}, {u"lessThanOrEqual"_s, u"20"_s}}};
+    sheet.validations = {
+        {.range = Range::parse(u"D2:E2"), .type = u"whole"_s, .first = u"1"_s, .second = u"20"_s},
+        {.range = Range::parse(u"D4"), .type = u"list"_s, .first = u"$H$1:$H$2"_s, .prompt = u"Choose an option"_s,
+         .showPrompt = true},
+        {.range = Range::parse(u"E4:E5"), .type = u"custom"_s, .first = u"E4>B4"_s},
+    };
+    const auto values = calculate(book);
+    QCOMPARE(filteredRows(sheet, values, 0), QSet<int>{2});
+    const auto options = validationOptions(book, values, 0, sheet.validations.at(1), Address::parse(u"D4"));
+    QVERIFY(options);
+    QCOMPARE(*options, (QStringList{u"Yes"_s, u"No"_s}));
+    auto candidate = book;
+    enter(candidate, 0, u"E4", u"19"_s);
+    const auto checked = Address::parse(u"E4");
+    QVERIFY(!validCellValue(candidate, calculate(candidate), 0, sheet.validations.at(2), checked, Value::numeric(19)));
+    enter(candidate, 0, u"E4", u"21"_s);
+    QVERIFY(validCellValue(candidate, calculate(candidate), 0, sheet.validations.at(2), checked, Value::numeric(21)));
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto path = dir.filePath(u"data-tools.xlsx"_s);
+    QString error;
+    QVERIFY2(writeXlsx(path, book, values, error), qPrintable(error));
+    Workbook reopened;
+    QVERIFY2(readXlsx(path, reopened, error), qPrintable(error));
+    QVERIFY2(reopened.compatibility.isEmpty(), qPrintable(reopened.compatibility.values().join(u", ")));
+    QVERIFY(reopened.sheets.first().filter == sheet.filter);
+    QVERIFY(reopened.sheets.first().validations == sheet.validations);
+    QCOMPARE(filteredRows(reopened.sheets.first(), calculate(reopened), 0), QSet<int>{2});
+
+    SpreadsheetEditor editor;
+    editor.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&editor));
+    editor.setWorkbook(reopened);
+    auto *view = editor.findChild<SheetView *>();
+    QVERIFY(view);
+    view->selectRange(Range::parse(u"A1:B4"));
+    editor.copy();
+    const auto clipboard = QApplication::clipboard()->text();
+    QVERIFY(clipboard.contains(u"North"));
+    QVERIFY(clipboard.contains(u"Northeast"));
+    QVERIFY(!clipboard.contains(u"South"));
+
+    view->selectRange(Range::parse(u"D2"));
+    QApplication::clipboard()->setText(u"15\tbad"_s);
+    bool blocked = false;
+    QTimer dismissAlert;
+    connect(&dismissAlert, &QTimer::timeout, &editor, [&] {
+        if (auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+            blocked = dialog->icon() == QMessageBox::Warning;
+            dialog->accept();
+        }
+    });
+    dismissAlert.start(1);
+    editor.paste();
+    dismissAlert.stop();
+    QCOMPARE(editor.workbook().sheets.first().cell(Address::parse(u"D2")).value, Value{});
+    QCOMPARE(editor.workbook().sheets.first().cell(Address::parse(u"E2")).value, Value{});
+    QVERIFY(blocked);
+    QApplication::clipboard()->setText(u"15\t18"_s);
+    editor.paste();
+    QCOMPARE(editor.workbook().sheets.first().cell(Address::parse(u"D2")).value, Value::numeric(15));
+    QCOMPARE(editor.workbook().sheets.first().cell(Address::parse(u"E2")).value, Value::numeric(18));
+
+    view->selectRange(Range::parse(u"F1"));
+    bool splitDialog = false;
+    QTimer::singleShot(0, &editor, [&] {
+        if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+            splitDialog = dialog->windowTitle() == uiText(u"分列");
+            auto *buttons = dialog->findChild<QDialogButtonBox *>();
+            if (buttons)
+                buttons->button(QDialogButtonBox::Ok)->click();
+            else
+                dialog->reject();
+        }
+    });
+    editor.splitColumn();
+    QVERIFY(splitDialog);
+    QCOMPARE(editor.workbook().sheets.first().cell(Address::parse(u"F1")).value, Value::string(u"00123"_s));
+    QCOMPARE(editor.workbook().sheets.first().cell(Address::parse(u"G1")).value, Value::string(u"值"_s));
+    editor.history()->undo();
+    QCOMPARE(editor.workbook().sheets.first().cell(Address::parse(u"F1")).value, Value::string(u"00123,值"_s));
+    QCOMPARE(editor.workbook().sheets.first().cell(Address::parse(u"G1")).value, Value{});
+}
+
 void SpreadsheetTests::chartFileRoundTrip()
 {
     auto book = Workbook::blank();
@@ -1896,6 +3057,245 @@ void SpreadsheetTests::chartFileRoundTrip()
     QCOMPARE(moved.anchor.row, 2);
     enter(reopened, 0, u"B3", u"10"_s);
     QCOMPARE(resolveChartData(reopened, calculate(reopened), 0, moved).first().values.at(1), Value::numeric(20));
+}
+
+void SpreadsheetTests::chartAndPrintSettingsRoundTrip()
+{
+    auto book = Workbook::blank();
+    QVERIFY(book.renameSheet(0, u"Report"_s));
+    QVERIFY(book.addSheet(u"Source '26"_s) == 1);
+    book.active = 0;
+    enter(book, 0, u"A1", u"Quarter"_s);
+    enter(book, 1, u"A1", u"January"_s);
+    enter(book, 1, u"A2", u"February"_s);
+    enter(book, 1, u"B1", u"10"_s);
+    enter(book, 1, u"B2", u"22"_s);
+    enter(book, 1, u"C1", u"Rate"_s);
+    enter(book, 1, u"C2", u"0.25"_s);
+    enter(book, 1, u"C3", u"0.5"_s);
+    auto &sheet = book.sheets[0];
+    sheet.defaultColumnWidth = 70;
+    sheet.defaultRowHeight = 22;
+    sheet.hiddenRows.insert(1);
+    sheet.hiddenColumns.insert(2);
+    auto styled = sheet.cell({0, 0});
+    CellStyle style;
+    style.background = Qt::cyan;
+    styled.style = book.registerStyle(style);
+    sheet.setCell({0, 0}, styled);
+    QImage image(12, 12, QImage::Format_RGB32);
+    image.fill(Qt::blue);
+    sheet.pictures.append({{2, 1}, {4, 4}, image.size(), u"Image"_s, image});
+
+    SheetChart chart;
+    chart.anchor = {8, 0};
+    chart.title = u"Revenue and rate"_s;
+    chart.categoryAxis.title = u"Month"_s;
+    chart.categoryAxis.reversed = true;
+    chart.valueAxis.title = u"Revenue"_s;
+    chart.valueAxis.minimum = 0;
+    chart.valueAxis.maximum = 30;
+    chart.secondaryAxis.title = u"Rate"_s;
+    chart.secondaryAxis.minimum = 0;
+    chart.secondaryAxis.maximum = 1;
+    chart.labels = {true, false, false, false};
+    ChartBinding revenue;
+    revenue.name = u"Revenue"_s;
+    revenue.categories = {u"Source '26"_s, Range::parse(u"A1:A2")};
+    revenue.values = {u"Source '26"_s, Range::parse(u"B1:B2")};
+    ChartBinding rate = revenue;
+    rate.name.clear();
+    rate.title = {u"Source '26"_s, Range::parse(u"C1")};
+    rate.values.range = Range::parse(u"C2:C3");
+    rate.line = true;
+    rate.secondary = true;
+    rate.labels = ChartLabels{false, true, true, false, ChartLabelPosition::Right};
+    chart.bindings = {rate, revenue};
+    sheet.charts.append(chart);
+    auto pie = chart;
+    pie.kind = ChartKind::Pie;
+    pie.anchor = {10, 6};
+    pie.labels = {true, false, false, true};
+    pie.bindings = {revenue};
+    sheet.charts.append(pie);
+
+    sheet.print.areas = {Range::parse(u"A1:E8"), Range::parse(u"G2:H3")};
+    sheet.print.titles = {{{{0, 0}, {0, MaxColumns - 1}}, true}, {{{0, 0}, {MaxRows - 1, 0}}, false}};
+    sheet.print.rowBreaks = {{4, 0, MaxColumns - 1}};
+    sheet.print.columnBreaks = {{3, 0, MaxRows - 1}};
+    sheet.print.setup = {{u"paperSize"_s, u"9"_s}, {u"orientation"_s, u"landscape"_s}, {u"scale"_s, u"100"_s}};
+    const QSizeF paper(270, 180);
+    const auto plan = paginateSheetPrint(sheet, {}, paper);
+    QCOMPARE(plan.pages.size(), 5);
+    QCOMPARE(plan.titleRows.first().index, 0);
+    QCOMPARE(plan.titleColumns.first().index, 0);
+    QCOMPARE(plan.pages.at(0).rows.first().index, 2);
+    QCOMPARE(plan.pages.at(1).rows.first().index, 4);
+    QCOMPARE(plan.pages.at(2).columns.first().index, 3);
+    QCOMPARE(plan.pages.last().columns.first().index, 6);
+    QCOMPARE(sheetPageLayout(sheet.print).orientation(), QPageLayout::Landscape);
+    auto fitSheet = sheet;
+    fitSheet.print.areas.removeLast();
+    fitSheet.print.pageProperties.insert(u"fitToPage"_s, u"1"_s);
+    fitSheet.print.setup.insert(u"fitToWidth"_s, u"1"_s);
+    fitSheet.print.setup.insert(u"fitToHeight"_s, u"1"_s);
+    const auto fitted = paginateSheetPrint(fitSheet, {}, QSizeF(180, 100));
+    QCOMPARE(fitted.pages.size(), 1);
+    QVERIFY(fitted.scale < 1);
+    const auto filtered = paginateSheetPrint(sheet, {2}, paper);
+    QCOMPARE(filtered.pages.at(0).rows.first().index, 3);
+
+    const auto values = calculate(book);
+    QImage rendered(paper.toSize(), QImage::Format_RGB32);
+    rendered.fill(Qt::white);
+    QPainter painter(&rendered);
+    paintSheetPrintPage(painter, book, values, plan, 0, paper, {});
+    painter.end();
+    QCOMPARE(rendered.pixelColor(8, 8), QColor(Qt::cyan));
+    QCOMPARE(rendered.pixelColor(77, 27), QColor(Qt::blue));
+
+    QString error;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto path = dir.filePath(u"chart-and-print.xlsx"_s);
+    QVERIFY2(writeXlsx(path, book, values, error), qPrintable(error));
+    ZipPackage parts;
+    QVERIFY2(readZip(path, parts, error), qPrintable(error));
+    QVERIFY(parts.value(u"xl/charts/chart1.xml"_s).contains("<c:lineChart>"));
+    QVERIFY(parts.value(u"xl/charts/chart1.xml"_s).contains("!$C$2:$C$3</c:f>"));
+    QVERIFY(parts.value(u"xl/charts/chart2.xml"_s).contains("<c:showPercent val=\"1\"/>"));
+    QVERIFY(parts.value(u"xl/workbook.xml"_s).contains("_xlnm.Print_Titles"));
+    QVERIFY(parts.value(u"xl/worksheets/sheet1.xml"_s).contains("<brk id=\"4\""));
+    Workbook reopened;
+    QVERIFY2(readXlsx(path, reopened, error), qPrintable(error));
+    QVERIFY2(reopened.compatibility.isEmpty(), qPrintable(reopened.compatibility.values().join(u'、')));
+    const auto &opened = reopened.sheets.at(0);
+    QCOMPARE(opened.print, sheet.print);
+    QCOMPARE(opened.pictures.size(), 1);
+    QCOMPARE(opened.charts.size(), 2);
+    QCOMPARE(opened.charts.first().categoryAxis, chart.categoryAxis);
+    QCOMPARE(opened.charts.first().valueAxis, chart.valueAxis);
+    QCOMPARE(opened.charts.first().secondaryAxis, chart.secondaryAxis);
+    QCOMPARE(opened.charts.first().labels, chart.labels);
+    QCOMPARE(opened.charts.first().bindings.first().labels, rate.labels);
+    QVERIFY(opened.charts.first().bindings.first().secondary);
+    QCOMPARE(opened.charts.first().bindings.first().values, rate.values);
+    QCOMPARE(opened.charts.last().labels, pie.labels);
+    const auto data = resolveChartData(reopened, calculate(reopened), 0, opened.charts.first());
+    QCOMPARE(data.first().name, u"Rate"_s);
+    QCOMPARE(data.first().values.at(1), Value::numeric(.5));
+    QCOMPARE(data.last().values.at(1), Value::numeric(22));
+    const auto reopenedPlan = paginateSheetPrint(opened, {}, paper);
+    QCOMPARE(reopenedPlan.titleRows, plan.titleRows);
+    QCOMPARE(reopenedPlan.titleColumns, plan.titleColumns);
+    QCOMPARE(reopenedPlan.pages, plan.pages);
+    QCOMPARE(reopened.shiftSheet(0, Sheet::Axis::Row, 2, 1), Sheet::ShiftResult::Changed);
+    QCOMPARE(reopened.sheets.at(0).print.rowBreaks.first().index, 5);
+}
+
+void SpreadsheetTests::pageSetupAndPreviewCommands()
+{
+    MainWindow window;
+    window.resize(1280, 720);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *editor = window.findChild<SpreadsheetEditor *>();
+    auto *view = window.findChild<SheetView *>();
+    QVERIFY(editor && view);
+    auto book = Workbook::blank();
+    enter(book, 0, u"A1", u"Month"_s);
+    enter(book, 0, u"B1", u"Revenue"_s);
+    enter(book, 0, u"A2", u"Jan"_s);
+    enter(book, 0, u"B2", u"5"_s);
+    enter(book, 0, u"B3", u"8"_s);
+    SheetChart chart;
+    chart.anchor = {8, 0};
+    chart.source = Range::parse(u"A1:B3");
+    book.sheets[0].charts.append(chart);
+    editor->setWorkbook(book);
+    view->selectChart(0);
+    const auto button = [](QDialog *parent, QStringView name) -> QPushButton * {
+        for (auto *item : parent->findChildren<QPushButton *>()) {
+            if (item->text() == name)
+                return item;
+        }
+        return nullptr;
+    };
+    QTimer::singleShot(0, &window, [&] {
+        auto *outer = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!outer)
+            return;
+        if (auto *series = button(outer, u"编辑数据系列")) {
+            QTimer::singleShot(0, outer, [] {
+                if (auto *inner = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+                    auto *table = inner->findChild<QTableWidget *>(u"chartSeriesTable"_s);
+                    if (table && table->rowCount() == 1) {
+                        table->item(0, 0)->setText(u"New name"_s);
+                        table->item(0, 1)->setText({});
+                        table->item(0, 2)->setText(u"A2:A3"_s);
+                        table->item(0, 3)->setText(u"B2:B3"_s);
+                        inner->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+                    }
+                    if (inner->result() != QDialog::Accepted)
+                        inner->reject();
+                }
+            });
+            series->click();
+        }
+        if (auto *buttons = outer->findChild<QDialogButtonBox *>())
+            buttons->button(QDialogButtonBox::Ok)->click();
+        if (outer->result() != QDialog::Accepted)
+            outer->reject();
+    });
+    editor->editChart();
+    QCOMPARE(editor->workbook().sheets.first().charts.first().bindings.value(0).name, u"New name"_s);
+
+    editor->goTo(u"A1:B3"_s);
+    QTimer::singleShot(0, &window, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog)
+            return;
+        for (const auto &[id, value] : {std::pair{u"printAreas", u"A1:E8, G2:H3"}, {u"printRepeatRows", u"1"},
+                                        {u"printRepeatColumns", u"A"}, {u"printRowBreaks", u"5"}, {u"printColumnBreaks", u"D"}}) {
+            if (auto *input = dialog->findChild<QLineEdit *>(QString(id)))
+                input->setText(QString(value));
+        }
+        if (auto *buttons = dialog->findChild<QDialogButtonBox *>())
+            buttons->button(QDialogButtonBox::Ok)->click();
+        if (dialog->result() != QDialog::Accepted)
+            dialog->reject();
+    });
+    editor->editPrintSetup();
+    QCOMPARE(editor->workbook().sheets.first().print.areas.size(), 2);
+    QCOMPARE(editor->workbook().sheets.first().print.titles.size(), 2);
+    QCOMPARE(editor->workbook().sheets.first().print.rowBreaks.first().index, 4);
+    editor->history()->undo();
+    QVERIFY(editor->workbook().sheets.first().print.areas.isEmpty());
+    editor->history()->redo();
+
+    int savedPages = 0;
+    int selectedPages = 0;
+    int currentPage = 0;
+    QTimer::singleShot(0, &window, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog)
+            return;
+        auto *scope = dialog->findChild<QComboBox *>(u"printPreviewScope"_s);
+        auto *page = dialog->findChild<QSpinBox *>(u"printPreviewPage"_s);
+        if (scope && page) {
+            savedPages = page->maximum();
+            if (auto *next = button(dialog, u"下一页"))
+                next->click();
+            currentPage = page->value();
+            scope->setCurrentIndex(1);
+            selectedPages = page->maximum();
+        }
+        dialog->reject();
+    });
+    editor->showPrintPreview();
+    QCOMPARE(savedPages, 5);
+    QCOMPARE(currentPage, 2);
+    QCOMPARE(selectedPages, 1);
 }
 
 void SpreadsheetTests::viewRibbonCommands()
@@ -2167,6 +3567,194 @@ void SpreadsheetTests::formulaRibbonCommands()
     editor->setWorkbook(book);
     QVERIFY(!insert->isEnabled() && !sum->isEnabled() && !finance->isEnabled() && !recent->isEnabled());
     QVERIFY(show->isEnabled() && trace->isEnabled() && check->isEnabled() && bookCalc->isEnabled());
+}
+
+void SpreadsheetTests::definedNamesRoundTrip()
+{
+    auto book = Workbook::blank();
+    const auto main = book.sheets.first().name;
+    const auto data = u"Sales '24"_s;
+    book.sheets.append(Sheet(data));
+    enter(book, 0, u"A1", u"2"_s);
+    enter(book, 0, u"A2", u"3"_s);
+    enter(book, 1, u"A1", u"10"_s);
+    enter(book, 1, u"A2", u"20"_s);
+    const auto mainRange = absoluteFormulaRange(main, Range::parse(u"A1:A2"));
+    const auto localRange = absoluteFormulaRange(data, Range::parse(u"A1:A2"));
+    QVERIFY(book.setDefinedName(-1, {u"Sales"_s, mainRange, {}, u"Annual sales"_s}));
+    QVERIFY(book.setDefinedName(-1, {u"sales"_s, localRange, data}));
+    QVERIFY(book.setDefinedName(-1, {u"TaxRate"_s, u"0.06"_s, {}, {}, true}));
+    QVERIFY(book.setDefinedName(-1, {u"SalesAlias"_s, u"Sales"_s, data}));
+    QVERIFY(book.setDefinedName(-1, {u"WholeSales"_s, u"'Sales ''24'!$A:$A"_s}));
+    QVERIFY(!book.setDefinedName(-1, {u"SaLES"_s, localRange, data}));
+    QVERIFY(!book.setDefinedName(-1, {u"A1"_s, localRange, data}));
+    QVERIFY(!book.setDefinedName(-1, {u"R1C1"_s, localRange, data}));
+
+    enter(book, 0, u"B1", u"=SUM(Sales)"_s);
+    enter(book, 0, u"B2", u"=INDEX('Sales ''24'!sales,2)"_s);
+    enter(book, 0, u"B3", u"=TaxRate*100"_s);
+    enter(book, 0, u"B4", u"=Sales&\"Sales\""_s);
+    enter(book, 1, u"B1", u"=SUM(SalesAlias)"_s);
+    enter(book, 1, u"B2", u"=SUM(Sales)"_s);
+    enter(book, 0, u"B5", u"=SUM(WholeSales)"_s);
+    const auto values = calculate(book);
+    QCOMPARE(result(book, values, 0, u"B1"), Value::numeric(5));
+    QCOMPARE(result(book, values, 0, u"B2"), Value::numeric(20));
+    QCOMPARE(result(book, values, 0, u"B3"), Value::numeric(6));
+    QCOMPARE(result(book, values, 0, u"B5"), Value::numeric(30));
+    QCOMPARE(result(book, values, 1, u"B1"), Value::numeric(30));
+    QCOMPARE(resolvedFormulaReferences(book, 0, u"INDEX('Sales ''24'!sales,2)"_s),
+             (QList<SheetReference>{{1, Range::parse(u"A1:A2")}}));
+    QCOMPARE(resolvedFormulaRange(book, 1, u"SalesAlias"_s),
+             (std::optional<SheetReference>{{1, Range::parse(u"A1:A2")}}));
+
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const auto path = folder.filePath(u"names.xlsx"_s);
+    QString error;
+    QVERIFY2(writeXlsx(path, book, values, error), qPrintable(error));
+    Workbook loaded;
+    QVERIFY2(readXlsx(path, loaded, error), qPrintable(error));
+    QVERIFY(loaded.compatibility.isEmpty());
+    QCOMPARE(loaded.definedNames, book.definedNames);
+    QCOMPARE(calculate(loaded), values);
+
+    ZipPackage parts;
+    QVERIFY2(readZip(path, parts, error), qPrintable(error));
+    parts[u"xl/workbook.xml"_s].replace("<definedName name=\"Sales\"",
+        "<definedName function=\"false\" vbProcedure=\"false\" name=\"Sales\"");
+    const auto alternate = folder.filePath(u"explicit-false.xlsx"_s);
+    QVERIFY2(writeZip(alternate, parts, error), qPrintable(error));
+    Workbook compatible;
+    QVERIFY2(readXlsx(alternate, compatible, error), qPrintable(error));
+    QCOMPARE(compatible.definedNames, book.definedNames);
+    QVERIFY(compatible.compatibility.isEmpty());
+
+    auto withoutLocal = loaded;
+    QVERIFY(withoutLocal.removeDefinedName(1));
+    const auto afterDeletion = calculate(withoutLocal);
+    QCOMPARE(result(withoutLocal, afterDeletion, 0, u"B1"), Value::numeric(5));
+    QCOMPARE(result(withoutLocal, afterDeletion, 1, u"B2"), Value::error(u"#NAME?"_s));
+
+    auto rewritten = loaded;
+    QVERIFY(rewritten.setDefinedName(0, {u"Revenue"_s, mainRange}));
+    QCOMPARE(rewritten.sheets.at(0).cell({0, 1}).formula, u"SUM(Revenue)"_s);
+    QCOMPARE(rewritten.sheets.at(0).cell({3, 1}).formula, u"Revenue&\"Sales\""_s);
+    QCOMPARE(rewritten.sheets.at(1).cell({1, 1}).formula, u"SUM(Sales)"_s);
+    QVERIFY(rewritten.renameSheet(1, u"Regional"_s));
+    QCOMPARE(rewritten.sheets.at(0).cell({1, 1}).formula, u"INDEX('Regional'!sales,2)"_s);
+    QCOMPARE(rewritten.definedNames.at(1).scope, u"Regional"_s);
+    QCOMPARE(rewritten.definedNames.at(4).formula, u"'Regional'!$A:$A"_s);
+    QCOMPARE(rewritten.shiftSheet(1, Sheet::Axis::Row, 0, 1), Sheet::ShiftResult::Changed);
+    QCOMPARE(rewritten.definedNames.at(1).formula, u"'Regional'!$A$2:$A$3"_s);
+    QCOMPARE(rewritten.shiftSheet(1, Sheet::Axis::Column, 0, 1), Sheet::ShiftResult::Changed);
+    QCOMPARE(rewritten.definedNames.at(4).formula, u"'Regional'!$B:$B"_s);
+    QVERIFY(rewritten.moveSheet(1, 0));
+    QVERIFY2(writeXlsx(path, rewritten, calculate(rewritten), error), qPrintable(error));
+    Workbook reordered;
+    QVERIFY2(readXlsx(path, reordered, error), qPrintable(error));
+    QCOMPARE(reordered.definedNames, rewritten.definedNames);
+    QCOMPARE(result(reordered, calculate(reordered), 1, u"B2"), Value::numeric(20));
+    QVERIFY(reordered.removeDefinedName(1));
+    QCOMPARE(result(reordered, calculate(reordered), 1, u"B2"), Value::error(u"#NAME?"_s));
+    QVERIFY(reordered.setDefinedName(-1, {u"CycleOne"_s, u"CycleTwo"_s}));
+    QVERIFY(reordered.setDefinedName(-1, {u"CycleTwo"_s, u"CycleOne"_s}));
+    enter(reordered, 0, u"C1", u"=CycleOne"_s);
+    QCOMPARE(result(reordered, calculate(reordered), 0, u"C1"), Value::error(u"#CIRC!"_s));
+    QVERIFY(reordered.deleteSheet(0));
+    QCOMPARE(result(reordered, calculate(reordered), 0, u"B2"), Value::error(u"#REF!"_s));
+
+    MainWindow window;
+    window.resize(1700, 720);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *editor = window.findChild<SpreadsheetEditor *>();
+    auto *view = window.findChild<SheetView *>();
+    QVERIFY(editor && view);
+    editor->setWorkbook(loaded);
+    editor->goTo(u"A1:A2"_s);
+    QTimer::singleShot(0, &window, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog)
+            return;
+        auto *name = dialog->findChild<QLineEdit *>(u"definedNameInput"_s);
+        auto *scope = dialog->findChild<QComboBox *>(u"definedNameScope"_s);
+        auto *buttons = dialog->findChild<QDialogButtonBox *>();
+        if (name && scope && buttons) {
+            name->setText(u"Quarter"_s);
+            scope->setCurrentIndex(1);
+            buttons->button(QDialogButtonBox::Ok)->click();
+        }
+        if (dialog->result() != QDialog::Accepted)
+            dialog->reject();
+    });
+    editor->defineName();
+    QVERIFY(editor->workbook().definedNameIndex(u"Quarter", main) >= 0);
+    editor->history()->undo();
+    QVERIFY(editor->workbook().definedNameIndex(u"Quarter", main) < 0);
+    editor->history()->redo();
+    editor->goTo(u"Quarter"_s);
+    QCOMPARE(view->selectedRange(), Range::parse(u"A1:A2"));
+    bool managerShown = false;
+    QTimer::singleShot(0, &window, [&] {
+        if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+            auto *grid = dialog->findChild<QTableWidget *>(u"definedNamesTable"_s);
+            managerShown = grid && grid->rowCount() == 5;
+            dialog->reject();
+        }
+    });
+    editor->manageNames();
+    QVERIFY(managerShown);
+
+    enter(loaded, 1, u"C4", u"=MissingName"_s);
+    editor->setWorkbook(std::move(loaded));
+    const auto jump = [&](auto command, QStringView expected) {
+        bool found = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog)
+                return;
+            auto *list = dialog->findChild<QListWidget *>(u"formulaLocations"_s);
+            if (list && list->count() == 1 && list->item(0)->text().startsWith(expected)) {
+                found = true;
+                dialog->accept();
+            } else {
+                dialog->reject();
+            }
+        });
+        command();
+        return found;
+    };
+    editor->goTo(u"B2"_s);
+    QVERIFY(jump([&] { editor->traceFormula(false); }, data + u"!A1:A2"));
+    QCOMPARE(editor->workbook().active, 1);
+    QCOMPARE(view->selectedRange(), Range::parse(u"A1:A2"));
+    // Both the directly named rectangle and the whole-column name produce cross-sheet dependents.
+    bool dependentsFound = false;
+    QTimer::singleShot(0, &window, [&] {
+        if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+            const auto *list = dialog->findChild<QListWidget *>(u"formulaLocations"_s);
+            dependentsFound = list && list->count() == 2 && list->item(0)->text() == main + u"!B2"
+                && list->item(1)->text() == main + u"!B5";
+            dialog->accept();
+        }
+    });
+    editor->traceFormula(true);
+    QVERIFY(dependentsFound);
+    QCOMPARE(editor->workbook().active, 0);
+    QVERIFY(jump([&] { editor->checkFormulaErrors(); }, data + u"!C4　#NAME?"));
+    QCOMPARE(editor->workbook().active, 1);
+    QCOMPARE(view->currentAddress().name(), u"C4"_s);
+
+    auto cached = editor->workbook();
+    cached.sheets[1].setCell({3, 2}, {});
+    auto cachedCell = cached.sheets.at(0).cell({7, 2});
+    cachedCell.formula = u"UNSUPPORTED(A1)"_s;
+    cachedCell.savedResult = Value::numeric(42);
+    cached.sheets[0].setCell({7, 2}, cachedCell);
+    editor->setWorkbook(std::move(cached));
+    QVERIFY(jump([&] { editor->checkFormulaErrors(); }, main + u"!C8　使用文件缓存"));
+    QCOMPARE(view->currentAddress().name(), u"C8"_s);
 }
 
 void SpreadsheetTests::homeRibbonMenus()
@@ -2761,11 +4349,34 @@ void SpreadsheetTests::saveOpenedWorkbook()
     QCOMPARE(reopened.sheets.first().print.titles.first().range.first.row, 1);
     QCOMPARE(reopened.sheets.first().print.titles.last().range.first.row, 0);
 
-    parts[workbookPart].replace("</definedNames>", "<definedName name=\"TaxRate\">0.06</definedName></definedNames>");
+    parts[workbookPart].replace("</definedNames>", "<definedName name=\"_xlnm.UnsupportedName\">0.06</definedName></definedNames>");
     const auto withName = folder.filePath(u"需要兼容副本.xlsx"_s);
     QVERIFY2(writeZip(withName, parts, error), qPrintable(error));
     QVERIFY(window.openPath(withName));
     QVERIFY(!editor->workbook().compatibility.isEmpty());
+    formula->setFocus();
+    formula->selectAll();
+    QTest::keyClicks(formula, "36");
+    QTest::keyClick(formula, Qt::Key_Return);
+    QTimer::singleShot(0, &window, [&] {
+        if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+            unexpectedDialog = true;
+            dialog->reject();
+        }
+    });
+    save->click();
+    QApplication::processEvents();
+    QVERIFY(!unexpectedDialog);
+    QVERIFY(editor->history()->isClean());
+    ZipPackage preserved;
+    QVERIFY2(readZip(withName, preserved, error), qPrintable(error));
+    QCOMPARE(preserved[workbookPart], parts[workbookPart]);
+    QCOMPARE(preserved[printerPart], parts[printerPart]);
+    QVERIFY2(readXlsx(withName, reopened, error), qPrintable(error));
+    QCOMPARE(reopened.sheets.first().cell({0, 0}).value, Value::numeric(36));
+
+    editor->changeAxis(true, true);
+    QVERIFY(!editor->history()->isClean());
     bool explained = false;
     QTimer::singleShot(0, &window, [&] {
         auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
@@ -2778,7 +4389,357 @@ void SpreadsheetTests::saveOpenedWorkbook()
     QVERIFY(explained);
     ZipPackage untouched;
     QVERIFY2(readZip(withName, untouched, error), qPrintable(error));
-    QCOMPARE(untouched, parts);
+    QCOMPARE(untouched, preserved);
+
+    editor->history()->undo();
+    QVERIFY(editor->history()->isClean());
+}
+
+void SpreadsheetTests::draftStoreIsolation()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto storage = directory.filePath(u"recovery"_s);
+    const DraftStore store(storage);
+    QString error;
+    auto first = store.create(error);
+    auto second = store.create(error);
+    auto untitled = store.create(error);
+    QVERIFY2(first && second && untitled, qPrintable(error));
+    auto book = Workbook::blank();
+    enter(book, 0, u"A1", u"10"_s);
+    enter(book, 0, u"B2", u"=A1*2"_s);
+    book.sheets[0].print.areas.append(Range::parse(u"A1:D10"));
+    book.compatibility.insert(u"Imported metadata"_s);
+    WorkbookDraft a{book, calculate(book), directory.filePath(u"one/Report.xlsx"_s), {0, 0},
+                    PendingCellInput{{2, 4}, u"=SUM(A1:B"_s, 7, true}};
+    auto b = a;
+    b.originalPath = directory.filePath(u"two/Report.xlsx"_s);
+    b.input.reset();
+    enter(b.book, 0, u"A1", u"9"_s);
+    b.results = calculate(b.book);
+    auto blank = b;
+    blank.originalPath.clear();
+    blank.input = PendingCellInput{{0, 0}, {}, 0, false};
+    QVERIFY2(first->save(a, error), qPrintable(error));
+    QVERIFY2(second->save(b, error), qPrintable(error));
+    QVERIFY2(untitled->save(blank, error), qPrintable(error));
+    QVERIFY(store.entries().isEmpty());
+    first.reset();
+    second.reset();
+    untitled.reset();
+    QCOMPARE(store.entries().size(), 3);
+    const auto matching = store.entries(a.originalPath);
+    QCOMPARE(matching.size(), 1);
+    QVERIFY(matching.first().readable);
+    auto claimed = store.claim(matching.first().id);
+    QVERIFY(claimed);
+    QVERIFY(!store.claim(matching.first().id));
+    WorkbookDraft restored;
+    QVERIFY2(claimed->load(restored, error), qPrintable(error));
+    QCOMPARE(restored.input, a.input);
+    QCOMPARE(restored.book.filePath, a.originalPath);
+    QCOMPARE(restored.book.compatibility, a.book.compatibility);
+    QCOMPARE(restored.book.sheets.first().print.areas, a.book.sheets.first().print.areas);
+    QCOMPARE(result(restored.book, restored.results, 0, u"B2"), Value::numeric(20));
+
+    auto invalid = a;
+    invalid.book.protectedDocument = true;
+    QVERIFY(!claimed->save(invalid, error));
+    QVERIFY2(claimed->load(restored, error), qPrintable(error));
+    QCOMPARE(restored.input, a.input);
+    QVERIFY2(claimed->discard(error), qPrintable(error));
+    // A snapshot prepared before discard cannot recreate the retired draft.
+    QVERIFY2(claimed->save(a, error), qPrintable(error));
+    claimed.reset();
+    QVERIFY(store.entries(a.originalPath).isEmpty());
+    QCOMPARE(store.entries(b.originalPath).size(), 1);
+    auto remaining = store.claim(store.entries(b.originalPath).first().id);
+    QVERIFY(remaining);
+    QVERIFY2(remaining->load(restored, error), qPrintable(error));
+    QCOMPARE(result(restored.book, restored.results, 0, u"B2"), Value::numeric(18));
+    const auto others = store.entries();
+    QCOMPARE(others.size(), 1);
+    QVERIFY(others.first().originalPath.isEmpty());
+    auto noPath = store.claim(others.first().id);
+    QVERIFY(noPath);
+    QVERIFY2(noPath->load(restored, error), qPrintable(error));
+    QCOMPARE(restored.input, blank.input);
+}
+
+void SpreadsheetTests::draftRecoveryLifecycle()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QDir root(directory.path());
+    QVERIFY(root.mkdir(u"one"_s) && root.mkdir(u"two"_s));
+    const auto firstPath = directory.filePath(u"one/Report.xlsx"_s);
+    const auto secondPath = directory.filePath(u"two/Report.xlsx"_s);
+    const auto recoveryDirectory = directory.filePath(u"drafts"_s);
+    auto first = Workbook::blank();
+    auto second = Workbook::blank();
+    enter(first, 0, u"A1", u"1"_s);
+    enter(second, 0, u"A1", u"2"_s);
+    QString error;
+    QVERIFY2(writeXlsx(firstPath, first, calculate(first), error), qPrintable(error));
+    QVERIFY2(writeXlsx(secondPath, second, calculate(second), error), qPrintable(error));
+    const auto bytes = [](const QString &path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+    };
+    const auto firstBytes = bytes(firstPath);
+    const auto secondBytes = bytes(secondPath);
+    QVERIFY(!firstBytes.isEmpty() && !secondBytes.isEmpty());
+    const auto storedCount = [&] {
+        return QDir(recoveryDirectory).entryList({u"*.draft"_s}, QDir::Files).size();
+    };
+    {
+        MainWindow window(nullptr, recoveryDirectory);
+        window.show();
+        QVERIFY(window.openPath(firstPath));
+        auto *editor = window.findChild<SpreadsheetEditor *>();
+        auto *formula = window.findChild<QLineEdit *>(u"formulaInput"_s);
+        QVERIFY(editor && formula);
+        editor->goTo(u"A1"_s);
+        formula->setFocus();
+        formula->selectAll();
+        QTest::keyClicks(formula, "11");
+        QTest::keyClick(formula, Qt::Key_Return);
+        QCOMPARE(editor->workbook().sheets.first().cell({0, 0}).value, Value::numeric(11));
+        editor->goTo(u"C3"_s);
+        formula->setFocus();
+        QTest::keyClicks(formula, "=SUM(A1:");
+        QVERIFY(formula->isModified());
+        QTRY_COMPARE_WITH_TIMEOUT(storedCount(), 1, 6000);
+        QCOMPARE(bytes(firstPath), firstBytes);
+        // Destroy the window without closeEvent to simulate an interrupted session.
+    }
+    {
+        MainWindow window(nullptr, recoveryDirectory);
+        window.show();
+        QVERIFY(window.openPath(secondPath));
+        auto *editor = window.findChild<SpreadsheetEditor *>();
+        auto *grid = window.findChild<SheetView *>();
+        QVERIFY(editor && grid);
+        QCOMPARE(editor->currentValue(), Value::numeric(2));
+        editor->goTo(u"B2"_s);
+        grid->editCurrentCell();
+        auto *input = window.findChild<QLineEdit *>(u"cellEdit"_s);
+        QVERIFY(input);
+        QTest::keyClicks(input, "unfinished");
+        QTRY_COMPARE_WITH_TIMEOUT(storedCount(), 2, 6000);
+        QCOMPARE(bytes(secondPath), secondBytes);
+    }
+
+    const auto draftButton = [](QStringView id) -> QPushButton * {
+        auto *dialog = QApplication::activeModalWidget();
+        return dialog ? dialog->findChild<QPushButton *>(id.toString()) : nullptr;
+    };
+    const auto chooseButton = [&](MainWindow &window, const QString &id) {
+        QTimer::singleShot(0, &window, [&, id] {
+            if (auto *button = draftButton(id))
+                button->click();
+            else if (auto *box = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+                box->reject();
+        });
+    };
+    const DraftStore store(recoveryDirectory);
+    QCOMPARE(store.entries().size(), 2);
+    {
+        MainWindow window(nullptr, recoveryDirectory);
+        window.show();
+        chooseButton(window, u"restoreDraftButton"_s);
+        QVERIFY(window.openPath(firstPath));
+        auto *editor = window.findChild<SpreadsheetEditor *>();
+        auto *formula = window.findChild<QLineEdit *>(u"formulaInput"_s);
+        QCOMPARE(editor->workbook().sheets.first().cell({0, 0}).value, Value::numeric(11));
+        QCOMPARE(editor->draftSelection(), (Address{2, 2}));
+        QCOMPARE(formula->text(), u"=SUM(A1:"_s);
+        QVERIFY(formula->isModified());
+        QVERIFY(editor->hasUnsavedChanges());
+        QCOMPARE(store.entries().size(), 1);
+        const auto native = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+        QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, true);
+        const auto reset = qScopeGuard([&] { QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, native); });
+        QAction *save = nullptr;
+        for (auto *action : window.findChildren<QAction *>()) {
+            if (action->shortcut() == QKeySequence::Save) {
+                save = action;
+                break;
+            }
+        }
+        QVERIFY(save);
+        bool originalBlocked = false;
+        const auto chooseFile = [&](const QString &path, bool existing) {
+            QTimer::singleShot(0, &window, [&, path, existing] {
+                auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+                if (!dialog)
+                    return;
+                dialog->setOption(QFileDialog::DontConfirmOverwrite);
+                dialog->selectFile(path);
+                if (existing) {
+                    QTimer::singleShot(0, &window, [&] {
+                        if (auto *warning = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                            originalBlocked = warning->text().contains(u"恢复的草稿");
+                            warning->accept();
+                        }
+                    });
+                }
+                QMetaObject::invokeMethod(dialog, "accept");
+            });
+        };
+        formula->selectAll();
+        QTest::keyClicks(formula, "=A1*2");
+        chooseFile(firstPath, true);
+        save->trigger();
+        QVERIFY(originalBlocked);
+        QCOMPARE(bytes(firstPath), firstBytes);
+        const auto copy = directory.filePath(u"Recovered.xlsx"_s);
+        chooseFile(copy, false);
+        save->trigger();
+        QVERIFY(QFileInfo::exists(copy));
+        Workbook reopened;
+        QVERIFY2(readXlsx(copy, reopened, error), qPrintable(error));
+        QCOMPARE(result(reopened, calculate(reopened), 0, u"C3"), Value::numeric(22));
+        QCOMPARE(bytes(firstPath), firstBytes);
+        QCOMPARE(storedCount(), 1);
+    }
+    {
+        MainWindow window(nullptr, recoveryDirectory);
+        window.show();
+        chooseButton(window, u"deferDraftButton"_s);
+        QVERIFY(window.openPath(secondPath));
+        QCOMPARE(window.findChild<SpreadsheetEditor *>()->currentValue(), Value::numeric(2));
+        QCOMPARE(storedCount(), 1);
+    }
+    {
+        MainWindow window(nullptr, recoveryDirectory);
+        window.show();
+        chooseButton(window, u"restoreDraftButton"_s);
+        QVERIFY(window.openPath(secondPath));
+        const auto *editor = window.findChild<SpreadsheetEditor *>();
+        QCOMPARE(editor->pendingCellInput(), (std::optional(PendingCellInput{{1, 1}, u"unfinished"_s, 10, true})));
+        QCOMPARE(editor->workbook().sheets.first().cell({1, 1}).value, Value{});
+    }
+    {
+        MainWindow window(nullptr, recoveryDirectory);
+        window.show();
+        chooseButton(window, u"discardDraftButton"_s);
+        QVERIFY(window.openPath(secondPath));
+        const auto *editor = window.findChild<SpreadsheetEditor *>();
+        QCOMPARE(editor->currentValue(), Value::numeric(2));
+        QVERIFY(!editor->hasUnsavedChanges());
+        QCOMPARE(storedCount(), 0);
+        QCOMPARE(bytes(secondPath), secondBytes);
+    }
+}
+
+void SpreadsheetTests::preserveXlsxCellValues()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const auto path = folder.filePath(u"图表和验证.xlsx"_s);
+    auto book = Workbook::blank();
+    enter(book, 0, u"A1", u"10"_s);
+    enter(book, 0, u"A2", u"20"_s);
+    enter(book, 0, u"B1", u"=A1+A2"_s);
+    enter(book, 0, u"C1", u"hello"_s);
+    enter(book, 0, u"D1", u"hello"_s);
+    enter(book, 0, u"Y1", u"=A1+Z1"_s);
+    enter(book, 0, u"Z1", u"=XLOOKUP(A1,A1:A2,A1:A2)"_s);
+    const auto unsupported = Address::parse(u"Z1");
+    auto cached = book.sheets[0].cell(unsupported);
+    cached.savedResult = Value::numeric(6);
+    book.sheets[0].setCell(unsupported, cached);
+    SheetChart chart;
+    chart.source = Range::parse(u"A1:B2");
+    chart.anchor = {4, 0};
+    chart.title = u"销售图表"_s;
+    book.sheets[0].charts.append(chart);
+    const int other = book.addSheet(u"原样保留"_s);
+    enter(book, other, u"A1", u"保留"_s);
+
+    QString error;
+    QVERIFY2(writeXlsx(path, book, calculate(book), error), qPrintable(error));
+    ZipPackage parts;
+    QVERIFY2(readZip(path, parts, error), qPrintable(error));
+    const auto sheetPath = u"xl/worksheets/sheet1.xml"_s;
+    const auto bookPath = u"xl/workbook.xml"_s;
+    const auto stringsPath = u"xl/sharedStrings.xml"_s;
+    parts[bookPath].replace("fullCalcOnLoad=\"1\"", "fullCalcOnLoad=\"0\"");
+    auto &sheet = parts[sheetPath];
+    sheet.replace("<c r=\"C1\" t=\"inlineStr\"><is><t xml:space=\"preserve\">hello</t></is></c>",
+                  "<c r=\"C1\" t=\"s\"><v>0</v></c>");
+    sheet.replace("<c r=\"D1\" t=\"inlineStr\"><is><t xml:space=\"preserve\">hello</t></is></c>",
+                  "<c r=\"D1\" t=\"s\"><v>0</v></c>");
+    QVERIFY(sheet.contains("r=\"C1\" t=\"s\"") && sheet.contains("r=\"D1\" t=\"s\""));
+    sheet.replace("<drawing", "<dataValidations count=\"1\"><dataValidation type=\"whole\" sqref=\"A1\"><formula1>1</formula1>"
+                              "<formula2>100</formula2></dataValidation></dataValidations><hyperlinks><hyperlink ref=\"A2\" location=\"A1\"/></hyperlinks><drawing");
+    parts[u"xl/_rels/workbook.xml.rels"_s].replace("</Relationships>",
+        "<Relationship Id=\"strings\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings\" "
+        "Target=\"sharedStrings.xml\"/></Relationships>");
+    parts[u"[Content_Types].xml"_s].replace("</Types>", "<Override PartName=\"/xl/sharedStrings.xml\" "
+        "ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml\"/></Types>");
+    parts[stringsPath] = "<sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" count=\"2\" uniqueCount=\"1\">"
+                         "<si><t>hello</t></si></sst>";
+    QVERIFY2(writeZip(path, parts, error), qPrintable(error));
+
+    XlsxSource source;
+    QVERIFY2(readXlsx(path, book, error, nullptr, &source), qPrintable(error));
+    QVERIFY(book.compatibility.contains(uiText(u"单元格超链接")));
+    QCOMPARE(book.sheets.first().validations.size(), 1);
+    enter(book, 0, u"A1", u"23"_s);
+    const auto replacement = u" 中文 & <含符号> _x0001_ "_s;
+    enter(book, 0, u"C1", replacement);
+    QCOMPARE(saveXlsxValues(path, book, source, error), XlsxValueSave::Saved);
+    ZipPackage updated;
+    QVERIFY2(readZip(path, updated, error), qPrintable(error));
+    QCOMPARE(updated.keys(), parts.keys());
+    for (auto part = parts.cbegin(); part != parts.cend(); ++part) {
+        if (part.key() != sheetPath && part.key() != bookPath && part.key() != stringsPath)
+            QCOMPARE(updated.value(part.key()), part.value());
+    }
+    QVERIFY(updated.value(bookPath).contains("fullCalcOnLoad=\"1\""));
+    QVERIFY(updated.value(sheetPath).contains("<dataValidation"));
+    QVERIFY(!updated.value(stringsPath).contains("count="));
+    QVERIFY(!updated.value(stringsPath).contains("uniqueCount="));
+    QVERIFY(updated.value(stringsPath).contains("<si><t>hello</t></si>"));
+
+    Workbook reopened;
+    QVERIFY2(readXlsx(path, reopened, error), qPrintable(error));
+    QCOMPARE(reopened.sheets.first().cell({0, 1}).savedResult, Value::numeric(43));
+    QCOMPARE(result(reopened, calculate(reopened), 0, u"B1"), Value::numeric(43));
+    QCOMPARE(reopened.sheets.first().cell({0, 2}).value, Value::string(replacement));
+    QCOMPARE(reopened.sheets.first().cell({0, 3}).value, Value::string(u"hello"_s));
+    QCOMPARE(reopened.sheets.first().charts.size(), 1);
+    QCOMPARE(reopened.sheets.first().cell(Address::parse(u"Y1")).savedResult, Value::numeric(16));
+    QCOMPARE(reopened.sheets.first().cell(unsupported).savedResult, Value::numeric(6));
+
+    auto attempted = book;
+    enter(attempted, 0, u"A1", u"=1+1"_s);
+    QCOMPARE(saveXlsxValues(path, attempted, source, error), XlsxValueSave::RequiresRewrite);
+    enter(attempted, 0, u"A1", u"23"_s);
+    enter(attempted, 0, u"E10", u"42"_s);
+    QCOMPARE(saveXlsxValues(path, attempted, source, error), XlsxValueSave::RequiresRewrite);
+    ZipPackage untouched;
+    QVERIFY2(readZip(path, untouched, error), qPrintable(error));
+    QCOMPARE(untouched, updated);
+
+    enter(book, 0, u"C1", {});
+    QCOMPARE(saveXlsxValues(path, book, source, error), XlsxValueSave::Saved);
+    enter(book, 0, u"C1", u"新内容"_s);
+    QCOMPARE(saveXlsxValues(path, book, source, error), XlsxValueSave::Saved);
+    QVERIFY2(readXlsx(path, reopened, error), qPrintable(error));
+    QCOMPARE(reopened.sheets.first().cell({0, 2}).value, Value::string(u"新内容"_s));
+
+    updated = source.parts;
+    updated[sheetPath].replace(">23</v>", ">77</v>");
+    QVERIFY2(writeZip(path, updated, error), qPrintable(error));
+    enter(book, 0, u"A1", u"34"_s);
+    QCOMPARE(saveXlsxValues(path, book, source, error), XlsxValueSave::Failed);
+    QVERIFY(error.contains(u"其他程序"));
+    QVERIFY2(readZip(path, untouched, error), qPrintable(error));
+    QCOMPARE(untouched, updated);
 }
 
 void SpreadsheetTests::namedStylesRoundTrip()

@@ -26,12 +26,26 @@ struct FormulaReferenceSpan
     std::optional<FormulaReference> last;
 };
 
+struct FormulaNameReference
+{
+    QString name;
+    QString sheet;
+    qsizetype length;
+};
+
+std::optional<FormulaNameReference> formulaNameAt(const QString &formula, qsizetype offset);
+QString rewriteFormulaNames(const QString &formula,
+                            const std::function<QString(const FormulaNameReference &, QStringView)> &rewrite);
+QString absoluteFormulaRange(QStringView sheet, Range range);
+
 struct SheetReference
 {
     int sheet;
     Range range;
     bool operator==(const SheetReference &) const = default;
 };
+
+std::optional<SheetReference> resolvedFormulaRange(const Workbook &book, int sheet, const QString &formula);
 
 struct ExternalReference
 {

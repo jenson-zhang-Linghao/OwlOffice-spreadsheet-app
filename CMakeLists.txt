@@ -3,10 +3,11 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin" AND NOT DEFINED CMAKE_OSX_DEPLOYMENT
    AND "$ENV{MACOSX_DEPLOYMENT_TARGET}" STREQUAL "")
     set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING "Minimum macOS deployment version")
 endif()
-project(OwlOfficeSpreadsheet VERSION 0.1.2 LANGUAGES CXX)
+project(OwlOfficeSpreadsheet VERSION 0.6.0 LANGUAGES CXX)
 
-find_package(Qt6 6.10 REQUIRED COMPONENTS Widgets Xml PrintSupport)
+find_package(Qt6 6.10 REQUIRED COMPONENTS Concurrent Widgets Xml PrintSupport)
 find_package(LibArchive QUIET)
+find_package(Iconv QUIET)
 set(QT_I18N_SOURCE_LANGUAGE zh-Hans)
 qt_standard_project_setup()
 
@@ -16,6 +17,7 @@ add_library(owloffice_spreadsheet_core STATIC
     src/model/Cell.cpp
     src/model/CellInput.cpp
     src/model/HomeFormats.cpp
+    src/model/DataValidation.cpp
     src/model/Sheet.cpp
     src/model/Workbook.cpp
     src/model/WorkbookLinks.cpp
@@ -25,8 +27,11 @@ add_library(owloffice_spreadsheet_core STATIC
     src/formula/FormulaEngine.cpp
     src/formula/FunctionCatalog.cpp
     src/formula/FormulaAssistance.cpp
+    src/io/WorkbookReadProgress.cpp
+    src/io/WorkbookDraft.cpp
     src/io/zip/ZipPackage.cpp
     src/io/xlsx/XlsxFile.cpp
+    src/io/xlsx/XlsxValueSave.cpp
     src/io/xlsx/XlsxHome.cpp
     src/io/xlsx/XlsxPictures.cpp
     src/io/xlsx/XlsxCharts.cpp
@@ -34,10 +39,20 @@ add_library(owloffice_spreadsheet_core STATIC
     src/io/xlsx/XlsxLinks.cpp
     src/io/xlsx/XlsxStyles.cpp
     src/io/csv/DelimitedText.cpp
+    src/io/csv/CsvFile.cpp
+    src/io/xls/XlsCompoundFile.cpp
+    src/io/xls/XlsRecords.cpp
+    src/io/xls/XlsFormula.cpp
+    src/io/xls/XlsStyles.cpp
+    src/io/xls/XlsFile.cpp
 )
 target_compile_features(owloffice_spreadsheet_core PUBLIC cxx_std_20)
 target_include_directories(owloffice_spreadsheet_core PUBLIC src)
 target_link_libraries(owloffice_spreadsheet_core PUBLIC Qt6::Gui PRIVATE Qt6::Xml)
+if(Iconv_FOUND)
+    target_link_libraries(owloffice_spreadsheet_core PRIVATE Iconv::Iconv)
+    target_compile_definitions(owloffice_spreadsheet_core PRIVATE OWLOFFICE_CSV_GB18030)
+endif()
 if(LibArchive_FOUND)
     target_link_libraries(owloffice_spreadsheet_core PRIVATE LibArchive::LibArchive)
 elseif(APPLE)
@@ -53,9 +68,12 @@ add_library(owloffice_spreadsheet_widgets STATIC
     src/editor/InsertEditing.cpp
     src/editor/ChartEditing.cpp
     src/editor/DataEditing.cpp
+    src/editor/DataValidationEditing.cpp
     src/editor/ViewEditing.cpp
+    src/editor/PrintEditing.cpp
     src/editor/ChartPainter.cpp
     src/editor/FormulaEditing.cpp
+    src/editor/NameEditing.cpp
     src/editor/FormulaAssist.cpp
     src/editor/WorkbookLinkEditing.cpp
     src/editor/ContextMenus.cpp
@@ -78,8 +96,9 @@ add_library(owloffice_spreadsheet_widgets STATIC
     src/ui/ribbon/ChoiceMenus.cpp
     src/ui/ribbon/ColorMenus.cpp
     src/ui/window/MainWindow.cpp
+    src/ui/window/DraftRecovery.cpp
 )
-target_link_libraries(owloffice_spreadsheet_widgets PUBLIC owloffice_spreadsheet_core Qt6::Widgets PRIVATE Qt6::PrintSupport)
+target_link_libraries(owloffice_spreadsheet_widgets PUBLIC owloffice_spreadsheet_core Qt6::Widgets PRIVATE Qt6::Concurrent Qt6::PrintSupport)
 
 file(GLOB ribbon_icons CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/resources/ribbon/*.png")
 qt_add_resources(owloffice_spreadsheet_widgets spreadsheet_ribbon

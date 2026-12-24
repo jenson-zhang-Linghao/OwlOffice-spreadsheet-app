@@ -1,10 +1,13 @@
 #include "io/xlsx/XlsxHome.h"
+#include "formula/References.h"
 #include "ui/UiLanguage.h"
 #include "io/xlsx/XlsxStyles.h"
+#include "model/HomeFormats.h"
 
 #include <QRegularExpression>
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
+#include <algorithm>
 
 using namespace Qt::StringLiterals;
 
@@ -76,6 +79,8 @@ bool readRule(QXmlStreamReader &xml, const QList<CellStyle> &differential, Condi
         rule.kind = Kind::Text;
         rule.text = attrs.value(u"text").toString();
         valid = !rule.text.isEmpty();
+    } else if (type == u"expression") {
+        rule.kind = Kind::Expression;
     } else if (type == u"duplicateValues") {
         rule.kind = Kind::Duplicate;
     } else if (type == u"colorScale") {
@@ -83,7 +88,8 @@ bool readRule(QXmlStreamReader &xml, const QList<CellStyle> &differential, Condi
     } else {
         valid = false;
     }
-    if (rule.kind != Kind::ColorScale) {
+    rule.stopIfTrue = flag(attrs.value(u"stopIfTrue"));
+    if (rule.kind != Kind::ColorScale && attrs.hasAttribute(u"dxfId")) {
         bool ok = false;
         const auto index = attrs.value(u"dxfId").toInt(&ok);
         if (ok && index >= 0 && index < differential.size()) {
@@ -93,6 +99,9 @@ bool readRule(QXmlStreamReader &xml, const QList<CellStyle> &differential, Condi
         } else {
             valid = false;
         }
+    } else if (rule.kind != Kind::ColorScale) {
+        rule.fill = QColor{};
+        rule.foreground = QColor{};
     }
     QList<QString> operands;
     bool foundColors = false;
@@ -110,6 +119,11 @@ bool readRule(QXmlStreamReader &xml, const QList<CellStyle> &differential, Condi
         rule.first = operands.value(0).toDouble(&first);
         rule.second = operands.value(1).toDouble(&second);
         valid &= first && (rule.kind != Kind::Between || second);
+    } else if (rule.kind == Kind::Expression) {
+        rule.formula = operands.value(0).trimmed();
+        if (rule.formula.startsWith(u'='))
+            rule.formula.remove(0, 1);
+        valid &= !rule.formula.isEmpty() && operands.size() == 1;
     }
     return valid && (type != u"colorScale" || foundColors);
 }
@@ -143,7 +157,7 @@ QString decodeAnnotation(const QString &text)
     return result + QStringView(text).sliced(from);
 }
 
-QString encodeAnnotation(const QString &text)
+QString encodeAnnotation(const QString &text, bool attribute = false)
 {
     static const QRegularExpression escape(u"_x[0-9a-f]{4}_"_s, QRegularExpression::CaseInsensitiveOption);
     QString result;
@@ -152,7 +166,7 @@ QString encodeAnnotation(const QString &text)
         if (ch == u'_' && escape.match(text, i, QRegularExpression::NormalMatch,
                                        QRegularExpression::AnchorAtOffsetMatchOption).hasMatch()) {
             result += u"_x005F_"_s;
-        } else if ((ch.unicode() < 32 && ch != u'\t' && ch != u'\n') || ch.unicode() >= 0xfffe) {
+        } else if ((ch.unicode() < 32 && (attribute || (ch != u'\t' && ch != u'\n'))) || ch.unicode() >= 0xfffe) {
             result += u"_x%1_"_s.arg(uint(ch.unicode()), 4, 16, QLatin1Char('0'));
         } else {
             result += ch;
@@ -193,6 +207,97 @@ QString annotationText(const Cell &cell)
 
 }
 
+bool readValidations(QXmlStreamReader &xml, QList<DataValidation> &rules)
+{
+    bool supported = true;
+    while (xml.readNextStartElement()) {
+        if (xml.name() != u"dataValidation") {
+            supported = false;
+            xml.skipCurrentElement();
+            continue;
+        }
+        const auto attrs = xml.attributes();
+        const auto areas = attrs.value(u"sqref").toString().simplified().split(u' ', Qt::SkipEmptyParts);
+        DataValidation rule;
+        if (attrs.hasAttribute(u"type")) rule.type = attrs.value(u"type").toString();
+        else rule.type = u"none"_s;
+        if (attrs.hasAttribute(u"operator")) rule.operation = attrs.value(u"operator").toString();
+        if (attrs.hasAttribute(u"errorStyle")) rule.errorStyle = attrs.value(u"errorStyle").toString();
+        rule.allowBlank = flag(attrs.value(u"allowBlank"));
+        rule.showPrompt = flag(attrs.value(u"showInputMessage"));
+        rule.showError = flag(attrs.value(u"showErrorMessage"));
+        rule.dropdown = !flag(attrs.value(u"showDropDown"));
+        rule.promptTitle = decodeAnnotation(attrs.value(u"promptTitle").toString());
+        rule.prompt = decodeAnnotation(attrs.value(u"prompt").toString());
+        rule.errorTitle = decodeAnnotation(attrs.value(u"errorTitle").toString());
+        rule.error = decodeAnnotation(attrs.value(u"error").toString());
+        while (xml.readNextStartElement()) {
+            if (xml.name() == u"formula1")
+                rule.first = xml.readElementText();
+            else if (xml.name() == u"formula2")
+                rule.second = xml.readElementText();
+            else {
+                supported = false;
+                xml.skipCurrentElement();
+            }
+        }
+        static const QStringList kinds{u"list"_s, u"whole"_s, u"decimal"_s, u"date"_s, u"textLength"_s, u"custom"_s, u"none"_s};
+        static const QStringList operations{u"between"_s, u"notBetween"_s, u"equal"_s, u"notEqual"_s, u"greaterThan"_s,
+                                           u"greaterThanOrEqual"_s, u"lessThan"_s, u"lessThanOrEqual"_s};
+        static const QStringList alerts{u"stop"_s, u"warning"_s, u"information"_s};
+        if (areas.isEmpty() || !kinds.contains(rule.type) || !operations.contains(rule.operation)
+            || !alerts.contains(rule.errorStyle) || attrs.hasAttribute(u"imeMode") || rules.size() + areas.size() > 20'000) {
+            supported = false;
+            continue;
+        }
+        const auto origin = Range::parse(areas.first());
+        for (const auto &area : areas) {
+            auto copy = rule;
+            copy.range = Range::parse(area);
+            if (!origin.isValid() || !copy.range.isValid()) {
+                supported = false;
+                continue;
+            }
+            if (copy.range.first != origin.first) {
+                const auto rows = copy.range.first.row - origin.first.row;
+                const auto cols = copy.range.first.column - origin.first.column;
+                copy.first = shiftFormula(copy.first, rows, cols);
+                copy.second = shiftFormula(copy.second, rows, cols);
+            }
+            rules.append(std::move(copy));
+        }
+    }
+    return supported;
+}
+
+void writeValidations(QXmlStreamWriter &xml, const QList<DataValidation> &rules)
+{
+    if (rules.isEmpty())
+        return;
+    xml.writeStartElement(u"dataValidations"_s);
+    xml.writeAttribute(u"count"_s, QString::number(rules.size()));
+    for (const auto &rule : rules) {
+        xml.writeStartElement(u"dataValidation"_s);
+        xml.writeAttribute(u"sqref"_s, rule.range.name());
+        xml.writeAttribute(u"type"_s, rule.type);
+        if (rule.type != u"list" && rule.type != u"custom" && rule.type != u"none")
+            xml.writeAttribute(u"operator"_s, rule.operation);
+        xml.writeAttribute(u"errorStyle"_s, rule.errorStyle);
+        if (rule.allowBlank) xml.writeAttribute(u"allowBlank"_s, u"1");
+        if (rule.showPrompt) xml.writeAttribute(u"showInputMessage"_s, u"1");
+        if (rule.showError) xml.writeAttribute(u"showErrorMessage"_s, u"1");
+        if (!rule.dropdown && rule.type == u"list") xml.writeAttribute(u"showDropDown"_s, u"1");
+        if (!rule.promptTitle.isEmpty()) xml.writeAttribute(u"promptTitle"_s, encodeAnnotation(rule.promptTitle, true));
+        if (!rule.prompt.isEmpty()) xml.writeAttribute(u"prompt"_s, encodeAnnotation(rule.prompt, true));
+        if (!rule.errorTitle.isEmpty()) xml.writeAttribute(u"errorTitle"_s, encodeAnnotation(rule.errorTitle, true));
+        if (!rule.error.isEmpty()) xml.writeAttribute(u"error"_s, encodeAnnotation(rule.error, true));
+        if (!rule.first.isEmpty()) xml.writeTextElement(u"formula1"_s, rule.first);
+        if (!rule.second.isEmpty()) xml.writeTextElement(u"formula2"_s, rule.second);
+        xml.writeEndElement();
+    }
+    xml.writeEndElement();
+}
+
 bool readFilter(QXmlStreamReader &xml, AutoFilter &filter)
 {
     filter.range = Range::parse(xml.attributes().value(u"ref"));
@@ -212,24 +317,68 @@ bool readFilter(QXmlStreamReader &xml, AutoFilter &filter)
             continue;
         }
         QSet<QString> values;
+        QList<DateFilterGroup> dates;
+        CustomFilter conditions;
         while (xml.readNextStartElement()) {
+            if (xml.name() == u"customFilters") {
+                conditions.all = flag(xml.attributes().value(u"and"));
+                while (xml.readNextStartElement()) {
+                    const auto attrs = xml.attributes();
+                    const auto op = attrs.value(u"operator");
+                    if (xml.name() == u"customFilter" && attrs.hasAttribute(u"val")
+                        && (op.isEmpty() || op == u"equal" || op == u"notEqual" || op == u"greaterThan"
+                            || op == u"greaterThanOrEqual" || op == u"lessThan" || op == u"lessThanOrEqual"))
+                        conditions.criteria.append({op.isEmpty() ? u"equal"_s : op.toString(), attrs.value(u"val").toString()});
+                    else
+                        supported = false;
+                    xml.skipCurrentElement();
+                }
+                if (conditions.criteria.isEmpty() || conditions.criteria.size() > 2)
+                    supported = false;
+                if (conditions.criteria.size() == 1)
+                    conditions.all = true;
+                continue;
+            }
             if (xml.name() != u"filters") {
                 supported = false;
                 xml.skipCurrentElement();
                 continue;
             }
+            const auto calendar = xml.attributes().value(u"calendarType").toString();
             if (flag(xml.attributes().value(u"blank")))
                 values.insert(QString{});
             while (xml.readNextStartElement()) {
-                if (xml.name() == u"filter")
+                if (xml.name() == u"filter") {
                     values.insert(xml.attributes().value(u"val").toString());
-                else
+                } else if (xml.name() == u"dateGroupItem" && (calendar.isEmpty() || calendar == u"none" || calendar == u"gregorian")) {
+                    const auto attrs = xml.attributes();
+                    const auto grouping = attrs.value(u"dateTimeGrouping");
+                    const DateFilterGroup group{attrs.value(u"year").toInt(),
+                        grouping == u"year" ? 0 : attrs.value(u"month").toInt(),
+                        grouping == u"day" ? attrs.value(u"day").toInt() : 0};
+                    if ((grouping == u"year" || (grouping == u"month" && group.month)
+                         || (grouping == u"day" && group.day)) && validDateFilterGroup(group))
+                        dates.append(group);
+                    else
+                        supported = false;
+                } else {
                     supported = false;
+                }
                 xml.skipCurrentElement();
             }
         }
-        if (!values.isEmpty())
-            filter.values.insert(filter.range.first.column + relative, std::move(values));
+        const int column = filter.range.first.column + relative;
+        if (filter.hasColumn(column) || ((!values.isEmpty() || !dates.isEmpty()) && !conditions.criteria.isEmpty()))
+            supported = false;
+        filter.clearColumn(column);
+        if (!values.isEmpty() || !dates.isEmpty()) {
+            if (!values.isEmpty())
+                filter.values.insert(column, std::move(values));
+            if (!dates.isEmpty())
+                filter.dates.insert(column, std::move(dates));
+        } else if (!conditions.criteria.isEmpty() && conditions.criteria.size() <= 2) {
+            filter.conditions.insert(column, std::move(conditions));
+        }
     }
     return supported;
 }
@@ -240,19 +389,49 @@ void writeFilter(QXmlStreamWriter &xml, const AutoFilter &filter)
         return;
     xml.writeStartElement(u"autoFilter"_s);
     xml.writeAttribute(u"ref"_s, filter.range.name());
-    for (auto it = filter.values.cbegin(); it != filter.values.cend(); ++it) {
+    auto columns = filter.values.keys();
+    for (auto it = filter.dates.cbegin(); it != filter.dates.cend(); ++it) {
+        if (!filter.values.contains(it.key()))
+            columns.append(it.key());
+    }
+    std::sort(columns.begin(), columns.end());
+    for (const int column : columns) {
         xml.writeStartElement(u"filterColumn"_s);
-        xml.writeAttribute(u"colId"_s, QString::number(it.key() - filter.range.first.column));
+        xml.writeAttribute(u"colId"_s, QString::number(column - filter.range.first.column));
         xml.writeStartElement(u"filters"_s);
-        if (it.value().contains(QString{}))
+        const auto included = filter.values.value(column);
+        if (included.contains(QString{}))
             xml.writeAttribute(u"blank"_s, u"1");
-        auto values = it.value().values();
+        auto values = included.values();
         values.sort();
         for (const auto &value : values) {
             if (value.isEmpty())
                 continue;
             xml.writeEmptyElement(u"filter"_s);
             xml.writeAttribute(u"val"_s, value);
+        }
+        for (const auto &group : filter.dates.value(column)) {
+            xml.writeEmptyElement(u"dateGroupItem"_s);
+            xml.writeAttribute(u"year"_s, QString::number(group.year));
+            if (group.month)
+                xml.writeAttribute(u"month"_s, QString::number(group.month));
+            if (group.day)
+                xml.writeAttribute(u"day"_s, QString::number(group.day));
+            xml.writeAttribute(u"dateTimeGrouping"_s, group.day ? u"day"_s : group.month ? u"month"_s : u"year"_s);
+        }
+        xml.writeEndElement();
+        xml.writeEndElement();
+    }
+    for (auto it = filter.conditions.cbegin(); it != filter.conditions.cend(); ++it) {
+        xml.writeStartElement(u"filterColumn"_s);
+        xml.writeAttribute(u"colId"_s, QString::number(it.key() - filter.range.first.column));
+        xml.writeStartElement(u"customFilters"_s);
+        if (it->all && it->criteria.size() > 1)
+            xml.writeAttribute(u"and"_s, u"1");
+        for (const auto &criterion : it->criteria) {
+            xml.writeEmptyElement(u"customFilter"_s);
+            xml.writeAttribute(u"operator"_s, criterion.operation);
+            xml.writeAttribute(u"val"_s, criterion.operand);
         }
         xml.writeEndElement();
         xml.writeEndElement();
@@ -264,7 +443,8 @@ bool readConditionalFormats(QXmlStreamReader &xml, const QList<CellStyle> &diffe
                             QList<std::pair<int, ConditionalFormat>> &rules)
 {
     const auto areas = xml.attributes().value(u"sqref").toString().simplified().split(u' ', Qt::SkipEmptyParts);
-    bool supported = !areas.isEmpty();
+    const auto origin = areas.isEmpty() ? Range{} : Range::parse(areas.first());
+    bool supported = origin.isValid();
     while (xml.readNextStartElement()) {
         if (xml.name() != u"cfRule") {
             supported = false;
@@ -278,11 +458,16 @@ bool readConditionalFormats(QXmlStreamReader &xml, const QList<CellStyle> &diffe
             continue;
         }
         for (const auto &area : areas) {
-            rule.range = Range::parse(area);
-            if (rule.range.isValid())
-                rules.append({priority, rule});
-            else
+            auto copy = rule;
+            copy.range = Range::parse(area);
+            if (!copy.range.isValid() || (copy.kind == Kind::Expression && !origin.isValid())) {
                 supported = false;
+                continue;
+            }
+            if (copy.kind == Kind::Expression)
+                copy.formula = shiftFormula(rule.formula, copy.range.first.row - origin.first.row,
+                                            copy.range.first.column - origin.first.column);
+            rules.append({priority, std::move(copy)});
         }
     }
     return supported;
@@ -296,6 +481,8 @@ void writeConditionalFormats(QXmlStreamWriter &xml, const Sheet &sheet, int orig
         xml.writeAttribute(u"sqref"_s, rule.range.name());
         xml.writeStartElement(u"cfRule"_s);
         xml.writeAttribute(u"priority"_s, QString::number(++priority));
+        if (rule.stopIfTrue)
+            xml.writeAttribute(u"stopIfTrue"_s, u"1");
         if (rule.kind != Kind::ColorScale) {
             const int id = rule.usesOriginalDifferential(originalDifferentialCount) ? rule.originalDifferentialId : differentialIndex++;
             xml.writeAttribute(u"dxfId"_s, QString::number(id));
@@ -314,6 +501,9 @@ void writeConditionalFormats(QXmlStreamWriter &xml, const Sheet &sheet, int orig
                 }
             }
             xml.writeEndElement();
+        } else if (rule.kind == Kind::Expression) {
+            xml.writeAttribute(u"type"_s, u"expression");
+            xml.writeTextElement(u"formula"_s, rule.formula);
         } else if (rule.kind == Kind::Duplicate) {
             xml.writeAttribute(u"type"_s, u"duplicateValues");
         } else if (rule.kind == Kind::Text) {
@@ -321,6 +511,7 @@ void writeConditionalFormats(QXmlStreamWriter &xml, const Sheet &sheet, int orig
             xml.writeAttribute(u"operator"_s, u"containsText");
             xml.writeAttribute(u"text"_s, rule.text);
             auto literal = rule.text;
+            literal.replace(u"~"_s, u"~~"_s).replace(u"*"_s, u"~*"_s).replace(u"?"_s, u"~?"_s);
             literal.replace(u'"', u"\"\""_s);
             xml.writeTextElement(u"formula"_s, u"NOT(ISERROR(SEARCH(\"%1\",%2)))"_s.arg(literal, rule.range.first.name()));
         } else {

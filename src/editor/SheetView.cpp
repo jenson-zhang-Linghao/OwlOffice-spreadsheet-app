@@ -12,6 +12,7 @@
 #include <QPaintEvent>
 #include <QPainter>
 #include <QScrollBar>
+#include <QScopedValueRollback>
 #include <QSignalBlocker>
 #include <QStyledItemDelegate>
 #include <QStyle>
@@ -57,7 +58,7 @@ protected:
         painter->save();
         painter->setRenderHint(QPainter::Antialiasing);
         painter->setPen(Qt::NoPen);
-        painter->setBrush(QColor(m_filter.values.contains(index) ? u"#167757"_s : u"#68857a"_s));
+        painter->setBrush(QColor(m_filter.hasColumn(index) ? u"#167757"_s : u"#68857a"_s));
         painter->drawPolygon(QPolygon{{x - 3, y - 1}, {x + 3, y - 1}, {x, y + 3}});
         painter->restore();
     }
@@ -130,7 +131,7 @@ QRect sharedEdgeBounds(const SheetView &view, QRect cell)
 
 int cellIndent(const QFont &font, const CellStyle &style)
 {
-    return qRound(style.indent * QFontMetricsF(font).horizontalAdvance(u"   "_s));
+    return style.indent == 0 ? 0 : qRound(style.indent * QFontMetricsF(font).horizontalAdvance(u"   "_s));
 }
 
 void drawCellText(QPainter &painter, QRectF area, QString text, const CellStyle &style, int align)
@@ -163,8 +164,13 @@ void drawCellText(QPainter &painter, QRectF area, QString text, const CellStyle 
         return;
 
     const bool wrap = style.wrap || style.rotation == 255 || text.contains(u'\n');
-    if (!wrap)
+    if (!wrap) {
         text = painter.fontMetrics().elidedText(text, Qt::ElideRight, qFloor(area.width()));
+        if (!style.doubleUnderline) {
+            painter.drawText(area, align | Qt::TextSingleLine, text);
+            return;
+        }
+    }
     text.replace(u'\n', QChar::LineSeparator);
     QTextLayout layout(text, painter.font());
     QTextOption option;
@@ -212,6 +218,9 @@ public:
     }
 
     bool composing() const { return m_composing; }
+    Address address;
+    bool accepted = true;
+    bool toSelection = false;
 
 protected:
     void paintEvent(QPaintEvent *event) override
@@ -239,6 +248,7 @@ public:
     QWidget *createEditor(QWidget *parent, const QStyleOptionViewItem &, const QModelIndex &index) const override
     {
         auto *line = new CellInput(parent);
+        line->address = {index.row(), index.column()};
         const auto *model = static_cast<const SheetModel *>(index.model());
         const auto style = model->displayStyle({index.row(), index.column()});
         auto font = index.data(Qt::FontRole).value<QFont>();
@@ -266,8 +276,24 @@ public:
 
     bool eventFilter(QObject *object, QEvent *event) override
     {
-        if (event->type() == QEvent::KeyPress) {
-            auto *line = static_cast<CellInput *>(object);
+        auto *line = static_cast<CellInput *>(object);
+        const auto type = event->type();
+        if ((type == QEvent::KeyPress || type == QEvent::ShortcutOverride)
+            && SheetView::isBatchInputKey(*static_cast<QKeyEvent *>(event))) {
+            event->accept();
+            if (type == QEvent::KeyPress && !line->composing()) {
+                const QPointer guard(line);
+                line->toSelection = true;
+                emit commitData(line);
+                if (guard) {
+                    line->toSelection = false;
+                    if (line->accepted)
+                        emit closeEditor(line, QAbstractItemDelegate::NoHint);
+                }
+            }
+            return true;
+        }
+        if (type == QEvent::KeyPress) {
             auto *key = static_cast<QKeyEvent *>(event);
             const auto code = key->key();
             if (line->composing())
@@ -295,7 +321,8 @@ public:
 
     void setModelData(QWidget *editor, QAbstractItemModel *model, const QModelIndex &index) const override
     {
-        model->setData(index, static_cast<QLineEdit *>(editor)->text(), Qt::EditRole);
+        auto *line = static_cast<CellInput *>(editor);
+        line->accepted = model->setData(index, line->text(), line->toSelection ? int(SheetModel::SelectionInputRole) : int(Qt::EditRole));
     }
 
     void updateEditorGeometry(QWidget *editor, const QStyleOptionViewItem &option,
@@ -376,25 +403,41 @@ private:
 };
 
 void applySections(QHeaderView *header, int defaultSize, const QMap<int, int> &sizes,
-                   const QSet<int> &hidden, QSet<int> &custom, int zoom)
+                   const QSet<int> &hidden, QSet<int> &appliedSizes, QSet<int> &appliedHidden, int zoom)
 {
     const QSignalBlocker blocker(header);
+    const bool updates = header->updatesEnabled();
+    header->setUpdatesEnabled(false);
     const auto scaled = [zoom, minimum = header->minimumSectionSize()](int size) {
         return qMax(minimum, qRound(size * zoom / 100.0));
     };
-    header->setDefaultSectionSize(scaled(defaultSize));
-    auto old = std::exchange(custom, hidden);
+    const int defaultPixels = scaled(defaultSize);
+    if (header->defaultSectionSize() != defaultPixels)
+        header->setDefaultSectionSize(defaultPixels);
+
+    // Resize only visible sections with an explicit size, or one that is being removed.
+    // QHeaderView keeps the size of a section while it is hidden.
+    auto resize = std::move(appliedSizes);
+    appliedSizes.clear();
     for (auto it = sizes.cbegin(); it != sizes.cend(); ++it)
-        custom.insert(it.key());
-    old.unite(custom);
-    for (const int index : old) {
+        appliedSizes.insert(it.key());
+    resize.unite(appliedSizes);
+    const auto shown = appliedHidden - hidden;
+    const auto concealed = hidden - appliedHidden;
+    for (const int index : shown)
         header->setSectionHidden(index, false);
+    for (const int index : concealed)
+        header->setSectionHidden(index, true);
+    resize.unite(shown);
+    for (const int index : resize) {
+        if (hidden.contains(index))
+            continue;
         const int size = scaled(sizes.value(index, defaultSize));
         if (header->sectionSize(index) != size)
             header->resizeSection(index, size);
-        if (hidden.contains(index))
-            header->setSectionHidden(index, true);
     }
+    appliedHidden = hidden;
+    header->setUpdatesEnabled(updates);
 }
 
 }
@@ -433,6 +476,7 @@ SheetView::SheetView(QWidget *parent) : QTableView(parent)
     connect(this, &SheetView::editorOpened, this, [this](QLineEdit *line) {
         m_lineEditor = line;
         watchFormulaInput(line);
+        connect(line, &QLineEdit::textChanged, line, [this] { emit selectionOwner().cellDraftChanged(); });
         selectionOwner().refreshSelectionOverlays();
     });
     for (auto *header : {horizontalHeader(), verticalHeader()}) {
@@ -464,9 +508,9 @@ SheetView::SheetView(QWidget *parent) : QTableView(parent)
 void SheetView::applyGeometry(const Sheet &sheet, const QSet<int> &filteredRows)
 {
     applySections(horizontalHeader(), sheet.defaultColumnWidth, sheet.columnWidths,
-                  sheet.hiddenColumns, m_customColumns, sheet.zoom);
+                  sheet.hiddenColumns, m_sizedColumns, m_hiddenColumns, sheet.zoom);
     applySections(verticalHeader(), sheet.defaultRowHeight, sheet.rowHeights,
-                  sheet.hiddenRows | filteredRows, m_customRows, sheet.zoom);
+                  sheet.hiddenRows | filteredRows, m_sizedRows, m_hiddenRows, sheet.zoom);
     if (m_merges != sheet.merges()) {
         clearSpans();
         m_merges = sheet.merges();
@@ -486,17 +530,58 @@ void SheetView::applyGeometry(const Sheet &sheet, const QSet<int> &filteredRows)
     updateGridCursor(viewport()->mapFromGlobal(QCursor::pos()));
 }
 
-void SheetView::finishEditing()
+bool SheetView::finishEditing(bool keepRejected)
 {
     for (auto *pane : m_frozenPanes) {
-        if (pane)
-            pane->finishEditing();
+        if (pane && !pane->finishEditing(keepRejected) && keepRejected)
+            return false;
     }
-    if (m_lineEditor) {
-        auto *line = m_lineEditor.data();
-        commitData(line);
+    if (!m_lineEditor)
+        return true;
+    const QPointer line(static_cast<CellInput *>(m_lineEditor.data()));
+    commitData(line);
+    if (keepRejected && line && !line->accepted) {
+        line->setFocus();
+        return false;
+    }
+    if (line)
         closeEditor(line, QAbstractItemDelegate::NoHint);
+    return true;
+}
+
+bool SheetView::hasCellDraft() const
+{
+    return (m_lineEditor && m_lineEditor->isModified()) ||
+        std::ranges::any_of(m_frozenPanes, [](const auto *pane) { return pane && pane->hasCellDraft(); });
+}
+
+std::optional<PendingCellInput> SheetView::pendingCellInput() const
+{
+    if (m_lineEditor && m_lineEditor->isModified()) {
+        const auto *line = static_cast<const CellInput *>(m_lineEditor.data());
+        return PendingCellInput{line->address, line->text(), line->cursorPosition(), true};
     }
+    for (const auto *pane : m_frozenPanes) {
+        if (pane) {
+            if (auto input = pane->pendingCellInput())
+                return input;
+        }
+    }
+    return std::nullopt;
+}
+
+bool SheetView::restoreCellInput(const PendingCellInput &input)
+{
+    editCurrentCell();
+    auto *pane = paneFor(currentAddress());
+    if (!pane->m_lineEditor)
+        return false;
+    auto *line = pane->m_lineEditor.data();
+    line->setText(input.text);
+    line->setModified(true);
+    line->setCursorPosition(input.cursor);
+    emit selectionOwner().cellDraftChanged();
+    return true;
 }
 
 Address SheetView::currentAddress() const
@@ -783,18 +868,21 @@ void SheetView::paintEvent(QPaintEvent *event)
 
 void SheetView::commitData(QWidget *editor)
 {
-    if (m_lineEditor == editor)
-        QTableView::commitData(editor);
+    if (m_lineEditor != editor || m_committingCell)
+        return;
+    const QScopedValueRollback committing(m_committingCell, true);
+    QTableView::commitData(editor);
 }
 
 void SheetView::closeEditor(QWidget *editor, QAbstractItemDelegate::EndEditHint hint)
 {
-    if (m_lineEditor != editor)
+    if (m_lineEditor != editor || m_committingCell)
         return;
     if (selectionOwner().m_formulaEditor == editor || selectionOwner().m_referenceEditor == editor)
         selectionOwner().clearReferenceOutline();
     m_lineEditor.clear();
     QTableView::closeEditor(editor, hint);
+    emit selectionOwner().cellDraftChanged();
     selectionOwner().refreshSelectionOverlays();
 }
 

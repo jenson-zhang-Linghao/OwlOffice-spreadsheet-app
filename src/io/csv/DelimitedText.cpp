@@ -1,25 +1,25 @@
 #include "io/csv/DelimitedText.h"
 #include "ui/UiLanguage.h"
-#include "model/CellInput.h"
-#include <QFile>
-#include <QStringDecoder>
 
 using namespace Qt::StringLiterals;
 
 namespace hump {
 
-bool parseDelimited(QStringView text, QChar delimiter, TextRows &rows, QString &error, qsizetype cellLimit)
+bool parseDelimited(QStringView text, QChar delimiter, TextRows &rows, QString &error,
+                    qsizetype cellLimit, std::stop_token stop, bool strictQuotes, WorkbookReadProgress *progress)
 {
     TextRows result;
     QStringList row;
     QString field;
     bool quoted = false;
     bool fieldStarted = false;
+    bool closedQuote = false;
     qsizetype cells = 0;
     const auto appendField = [&] {
         row.append(std::move(field));
         field.clear();
         fieldStarted = false;
+        closedQuote = false;
         return ++cells <= cellLimit && row.size() <= MaxColumns;
     };
     const auto appendRow = [&] {
@@ -29,7 +29,15 @@ bool parseDelimited(QStringView text, QChar delimiter, TextRows &rows, QString &
         row.clear();
         return result.size() <= MaxRows;
     };
+    qsizetype checkpoint = 0;
     for (qsizetype i = 0; i < text.size(); ++i) {
+        if (i >= checkpoint) {
+            if (stop.stop_requested())
+                return false;
+            if (progress)
+                progress->report(i, text.size());
+            checkpoint = i + 4096;
+        }
         const auto letter = text.at(i);
         bool ok = true;
         if (quoted) {
@@ -40,6 +48,7 @@ bool parseDelimited(QStringView text, QChar delimiter, TextRows &rows, QString &
                 ++i;
             } else {
                 quoted = false;
+                closedQuote = true;
             }
         } else if (letter == u'"' && !fieldStarted) {
             fieldStarted = true;
@@ -50,6 +59,11 @@ bool parseDelimited(QStringView text, QChar delimiter, TextRows &rows, QString &
             if (letter == u'\r' && i + 1 < text.size() && text.at(i + 1) == u'\n')
                 ++i;
             ok = appendRow();
+        } else if (closedQuote && strictQuotes) {
+            if (letter != u' ' && letter != u'	') {
+                error = uiText(u"CSV 引号结束后应为分隔符或换行。");
+                return false;
+            }
         } else {
             fieldStarted = true;
             field += letter;
@@ -71,6 +85,8 @@ bool parseDelimited(QStringView text, QChar delimiter, TextRows &rows, QString &
         error = uiText(u"文本数据超过可导入的行数、列数或单元格数量。");
         return false;
     }
+    if (stop.stop_requested())
+        return false;
     rows = std::move(result);
     return true;
 }
@@ -87,43 +103,6 @@ QString writeDelimited(const TextRows &rows, QChar delimiter)
         lines.append(row.join(delimiter));
     }
     return lines.join(u'\n');
-}
-
-bool readCsv(const QString &path, Workbook &book, QString &error)
-{
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) {
-        error = file.errorString();
-        return false;
-    }
-    constexpr qint64 limit = 64 * 1024 * 1024;
-    const auto bytes = file.read(limit + 1);
-    if (file.error() != QFileDevice::NoError || bytes.size() > limit) {
-        error = uiText(u"CSV 文件无法完整读取或超过 64 MB。");
-        return false;
-    }
-    const auto encoding = QStringConverter::encodingForData(bytes).value_or(QStringConverter::Utf8);
-    QStringDecoder decoder(encoding);
-    const QString text = decoder(bytes);
-    if (decoder.hasError()) {
-        error = uiText(u"CSV 文本编码无效，请使用 UTF-8 或带 BOM 的 Unicode 编码。");
-        return false;
-    }
-    TextRows rows;
-    if (!parseDelimited(text, u',', rows, error))
-        return false;
-    Workbook result = Workbook::blank();
-    auto &sheet = result.sheets[0];
-    for (int row = 0; row < rows.size(); ++row) {
-        for (int column = 0; column < rows.at(row).size(); ++column) {
-            const auto &text = rows.at(row).at(column);
-            if (text.isEmpty())
-                continue;
-            sheet.setCell({row, column}, inputCell(result, {}, text, CellInputSource::Csv));
-        }
-    }
-    book = std::move(result);
-    return true;
 }
 
 }

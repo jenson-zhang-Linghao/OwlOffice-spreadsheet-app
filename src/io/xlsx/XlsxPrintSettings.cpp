@@ -4,6 +4,7 @@
 #include <QRegularExpression>
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
+#include <algorithm>
 
 using namespace Qt::StringLiterals;
 
@@ -34,8 +35,6 @@ bool readPrintRanges(const QString &formula, QStringView sheet, bool titles, She
     static const QRegularExpression rows(u"^\\$?([1-9][0-9]{0,6}):\\$?([1-9][0-9]{0,6})$"_s);
     static const QRegularExpression columns(u"^\\$?([A-Z]{1,3}):\\$?([A-Z]{1,3})$"_s,
         QRegularExpression::CaseInsensitiveOption);
-    if (titles ? !settings.titles.isEmpty() : !settings.areas.isEmpty())
-        return false;
     QList<Range> printAreas;
     QList<SheetPrintTitle> printTitles;
     qsizetype offset = 0;
@@ -52,14 +51,14 @@ bool readPrintRanges(const QString &formula, QStringView sheet, bool titles, She
         const auto address = match.capturedView(2).trimmed();
         Range range;
         bool repeatRows = false;
-        if (!titles) {
-            range = Range::parse(address);
-        } else if (const auto match = rows.matchView(address); match.hasMatch()) {
+        if (const auto match = rows.matchView(address); match.hasMatch()) {
             range = {{match.capturedView(1).toInt() - 1, 0}, {match.capturedView(2).toInt() - 1, MaxColumns - 1}};
             repeatRows = true;
         } else if (const auto match = columns.matchView(address); match.hasMatch()) {
             range = {{0, Address::parse(match.captured(1) + u'1').column},
                      {MaxRows - 1, Address::parse(match.captured(2) + u'1').column}};
+        } else if (!titles) {
+            range = Range::parse(address);
         }
         if (!range.isValid())
             return false;
@@ -71,11 +70,63 @@ bool readPrintRanges(const QString &formula, QStringView sheet, bool titles, She
     }
     if ((printAreas.isEmpty() && printTitles.isEmpty()) || formula.endsWith(u','))
         return false;
-    if (titles)
+    // Some exporters include the same titles twice with the row and column terms exchanged.
+    if (titles) {
+        if (!settings.titles.isEmpty())
+            return std::is_permutation(settings.titles.cbegin(), settings.titles.cend(), printTitles.cbegin(), printTitles.cend());
         settings.titles = std::move(printTitles);
-    else
+    } else {
+        if (!settings.areas.isEmpty())
+            return settings.areas == printAreas;
         settings.areas = std::move(printAreas);
+    }
     return true;
+}
+
+bool readPrintBreaks(QXmlStreamReader &xml, QList<SheetPrintBreak> &breaks, bool rows)
+{
+    const int limit = rows ? MaxRows : MaxColumns;
+    const int crossLimit = rows ? MaxColumns : MaxRows;
+    bool supported = true;
+    while (xml.readNextStartElement()) {
+        const auto attrs = xml.attributes();
+        bool valid = false, validFirst = false, validLast = false;
+        const int index = attrs.value(u"id").toInt(&valid);
+        const int first = attrs.hasAttribute(u"min") ? attrs.value(u"min").toInt(&validFirst) : 0;
+        const int last = attrs.hasAttribute(u"max") ? attrs.value(u"max").toInt(&validLast) : 0;
+        const auto flag = [&](QStringView key) {
+            return attrs.value(key) == u"1" || attrs.value(key) == u"true";
+        };
+        if (xml.name() != u"brk" || !valid || index <= 0 || index >= limit
+            || (attrs.hasAttribute(u"min") && !validFirst) || (attrs.hasAttribute(u"max") && !validLast)
+            || first < 0 || first > last || last >= crossLimit || breaks.size() >= 1026) {
+            supported = false;
+        } else {
+            breaks.append({index, first, last, flag(u"man"), flag(u"pt")});
+        }
+        xml.skipCurrentElement();
+    }
+    return supported;
+}
+
+void writePrintBreaks(QXmlStreamWriter &xml, const QList<SheetPrintBreak> &breaks, bool rows)
+{
+    if (breaks.isEmpty())
+        return;
+    xml.writeStartElement(rows ? u"rowBreaks"_s : u"colBreaks"_s);
+    xml.writeAttribute(u"count"_s, QString::number(breaks.size()));
+    xml.writeAttribute(u"manualBreakCount"_s, QString::number(std::ranges::count(breaks, true, &SheetPrintBreak::manual)));
+    for (const auto &entry : breaks) {
+        xml.writeEmptyElement(u"brk"_s);
+        xml.writeAttribute(u"id"_s, QString::number(entry.index));
+        xml.writeAttribute(u"min"_s, QString::number(entry.first));
+        xml.writeAttribute(u"max"_s, QString::number(entry.last));
+        if (entry.manual)
+            xml.writeAttribute(u"man"_s, u"1");
+        if (entry.pivot)
+            xml.writeAttribute(u"pt"_s, u"1");
+    }
+    xml.writeEndElement();
 }
 
 QString writePrintRanges(const Sheet &sheet, bool titles)

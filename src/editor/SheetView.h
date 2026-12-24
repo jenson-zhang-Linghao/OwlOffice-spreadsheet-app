@@ -1,6 +1,6 @@
 #pragma once
 
-#include "model/Workbook.h"
+#include "model/CellInput.h"
 
 #include <QPointer>
 #include <QRegion>
@@ -25,7 +25,11 @@ public:
     void applyGeometry(const Sheet &sheet, const QSet<int> &filteredRows = {});
     void applyZoom(const Sheet &sheet, const QSet<int> &filteredRows);
     void scrollToRangeStart(Range range);
-    void finishEditing();
+    bool finishEditing(bool keepRejected = false);
+    bool hasCellDraft() const;
+    std::optional<PendingCellInput> pendingCellInput() const;
+    bool restoreCellInput(const PendingCellInput &input);
+    bool isComposing() const { return selectionOwner().m_formulaComposing; }
     void editCurrentCell();
     void focusCurrentCell();
     Address currentAddress() const;
@@ -42,10 +46,12 @@ public:
     int selectedChart() const;
     void selectChart(int index = -1);
     bool handleFormulaKey(QLineEdit *input, QKeyEvent *event);
+    static bool isBatchInputKey(const QKeyEvent &event);
     void selectAll() override;
 
 signals:
     void editorOpened(QLineEdit *editor);
+    void cellDraftChanged();
     void clearRequested();
     void contextMenuPreparing();
     void gridMenuRequested(const QPoint &globalPosition);
@@ -55,6 +61,7 @@ signals:
     void filterColumnRequested(int column);
     void fillRequested(hump::Range source, hump::Range destination, bool vertical);
     void formulaCommitRequested();
+    void formulaSelectionCommitRequested();
     void chartSelectionChanged();
     void editChartRequested();
     void deleteChartRequested();
@@ -136,12 +143,15 @@ private:
     void updateFrozenGeometry();
 
     QPointer<QLineEdit> m_lineEditor;
+    bool m_committingCell = false;
     QPointer<QLineEdit> m_formulaInput;
     QPointer<QLineEdit> m_referenceEditor;
     QPointer<QLineEdit> m_formulaEditor;
     FormulaAssist *m_formulaAssist = nullptr;
-    QSet<int> m_customRows;
-    QSet<int> m_customColumns;
+    QSet<int> m_sizedRows;
+    QSet<int> m_sizedColumns;
+    QSet<int> m_hiddenRows;
+    QSet<int> m_hiddenColumns;
     QList<Range> m_merges;
     bool m_gridLines = true;
     QRegion m_paintedSelectionOutline;

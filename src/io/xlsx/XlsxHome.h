@@ -11,6 +11,8 @@ inline constexpr auto ThreadNamespace = u"http://schemas.microsoft.com/office/sp
 inline constexpr auto ThreadRelationship = u"http://schemas.microsoft.com/office/2017/10/relationships/threadedComment";
 inline constexpr auto PersonRelationship = u"http://schemas.microsoft.com/office/2017/10/relationships/person";
 
+bool readValidations(QXmlStreamReader &xml, QList<DataValidation> &rules);
+void writeValidations(QXmlStreamWriter &xml, const QList<DataValidation> &rules);
 bool readFilter(QXmlStreamReader &xml, AutoFilter &filter);
 void writeFilter(QXmlStreamWriter &xml, const AutoFilter &filter);
 bool readConditionalFormats(QXmlStreamReader &xml, const QList<CellStyle> &differential,

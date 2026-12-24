@@ -727,6 +727,18 @@ bool SheetView::handleFormulaKey(QLineEdit *input, QKeyEvent *event)
     return true;
 }
 
+bool SheetView::isBatchInputKey(const QKeyEvent &event)
+{
+    if (event.key() != Qt::Key_Return && event.key() != Qt::Key_Enter)
+        return false;
+    const auto modifiers = event.modifiers() & ~Qt::KeypadModifier;
+#ifdef Q_OS_MACOS
+    return modifiers == Qt::ControlModifier || modifiers == Qt::MetaModifier;
+#else
+    return modifiers == Qt::ControlModifier;
+#endif
+}
+
 bool SheetView::eventFilter(QObject *object, QEvent *event)
 {
     if (object == m_lineEditor || object == m_formulaInput) {
@@ -749,6 +761,14 @@ bool SheetView::eventFilter(QObject *object, QEvent *event)
         if (type == QEvent::ShortcutOverride && static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape
             && owner.m_formulaAssist && owner.m_formulaAssist->hasChoices(line)) {
             event->accept();
+            return true;
+        }
+        if (object == m_formulaInput && !line->isReadOnly()
+            && (type == QEvent::KeyPress || type == QEvent::ShortcutOverride)
+            && isBatchInputKey(*static_cast<QKeyEvent *>(event))) {
+            event->accept();
+            if (type == QEvent::KeyPress && !owner.m_formulaComposing)
+                emit formulaSelectionCommitRequested();
             return true;
         }
         if (type == QEvent::KeyPress && object == m_formulaInput) {

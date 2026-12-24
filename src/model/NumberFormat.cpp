@@ -148,6 +148,17 @@ std::optional<double> excelDateSerial(QDate date, bool date1904)
     return days + (!date1904 && days >= 60 ? 1 : 0);
 }
 
+QDate dateFromExcelSerial(double serial, bool date1904)
+{
+    if (!std::isfinite(serial) || serial < -800'000 || serial >= 3'000'000)
+        return {};
+    const auto day = qint64(std::floor(serial));
+    if (!date1904 && day == 60)
+        return {};
+    const auto epoch = date1904 ? QDate(1904, 1, 1) : QDate(1899, 12, 31);
+    return epoch.addDays(day - int(!date1904 && day > 60));
+}
+
 QString displayValue(const Value &value, const CellStyle &style, bool date1904)
 {
     if (value.type != Value::Number || style.numberFormat.isEmpty()

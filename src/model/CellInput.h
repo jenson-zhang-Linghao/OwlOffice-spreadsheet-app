@@ -4,6 +4,15 @@
 
 namespace hump {
 
+struct PendingCellInput
+{
+    Address address;
+    QString text;
+    int cursor = 0;
+    bool inlineEditor = false;
+    bool operator==(const PendingCellInput &) const = default;
+};
+
 enum class CellInputSource { Editor, Csv };
 
 Cell inputCell(Workbook &book, const Cell &previous, const QString &input,

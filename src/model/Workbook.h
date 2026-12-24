@@ -7,6 +7,16 @@
 
 namespace hump {
 
+struct DefinedName
+{
+    QString name;
+    QString formula;
+    QString scope; // Empty for workbook scope.
+    QString comment;
+    bool hidden = false;
+    bool operator==(const DefinedName &) const = default;
+};
+
 struct Workbook
 {
     QList<Sheet> sheets;
@@ -21,6 +31,13 @@ struct Workbook
     QByteArray commentPeople;
     QString filePath;
     QList<WorkbookLink> links;
+    QList<DefinedName> definedNames;
+
+    int definedNameIndex(QStringView name, QStringView scope) const;
+    int resolveDefinedName(QStringView name, int sheet, QStringView qualifier = {}) const;
+    QString validateDefinedName(const DefinedName &entry, int except = -1) const;
+    bool setDefinedName(int index, DefinedName entry);
+    bool removeDefinedName(int index);
 
     static Workbook blank();
     int sheetIndex(QStringView name) const;

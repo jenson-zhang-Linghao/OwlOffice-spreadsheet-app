@@ -1,7 +1,5 @@
 #include "model/CellAddress.h"
 
-#include <QRegularExpression>
-
 using namespace Qt::StringLiterals;
 
 namespace hump {
@@ -38,14 +36,35 @@ QString Address::name() const
 
 Address Address::parse(QStringView text)
 {
-    static const QRegularExpression pattern(u"^\\$?([A-Za-z]{1,3})\\$?([1-9][0-9]{0,6})$"_s);
-    const auto match = pattern.matchView(text);
-    if (!match.hasMatch())
-        return {};
+    // The stored cell reference is ASCII even when the sheet name is Unicode.
+    if (text.endsWith(u'\n'))
+        text.chop(1);
+    if (text.startsWith(u'$'))
+        text = text.sliced(1);
     int column = 0;
-    for (const auto letter : match.capturedView(1))
-        column = column * 26 + letter.toUpper().unicode() - u'A' + 1;
-    const Address result{match.capturedView(2).toInt() - 1, column - 1};
+    qsizetype count = 0;
+    while (count < text.size() && count < 3) {
+        const auto letter = text.at(count).unicode() | 0x20;
+        if (letter < u'a' || letter > u'z')
+            break;
+        column = column * 26 + int(letter - u'a' + 1);
+        ++count;
+    }
+    if (count == 0)
+        return {};
+    auto digits = text.sliced(count);
+    if (digits.startsWith(u'$'))
+        digits = digits.sliced(1);
+    if (digits.isEmpty() || digits.size() > 7 || digits.startsWith(u'0'))
+        return {};
+
+    int row = 0;
+    for (const auto digit : digits) {
+        if (digit < u'0' || digit > u'9')
+            return {};
+        row = row * 10 + int(digit.unicode() - u'0');
+    }
+    const Address result{row - 1, column - 1};
     return result.isValid() ? result : Address{};
 }
 

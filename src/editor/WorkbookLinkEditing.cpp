@@ -102,15 +102,11 @@ QString absoluteRange(Range range)
 
 }
 
-bool SpreadsheetEditor::editWorkbookFormula(Address address, const QString &text)
+std::optional<QString> SpreadsheetEditor::resolveWorkbookFormula(Workbook &next, const QString &text, bool &unavailable)
 {
-    bool handled = false;
     bool ambiguous = false;
-    bool unavailable = false;
     bool invalidIndex = false;
-    auto next = m_book;
     const auto stored = rewriteExternalReferences(text, [&](const FormulaReference &ref) -> QString {
-        handled = true;
         if (ref.linkIndex() >= 0) {
             invalidIndex |= ref.linkIndex() >= next.links.size();
             return {};
@@ -148,17 +144,32 @@ bool SpreadsheetEditor::editWorkbookFormula(Address address, const QString &text
         }
         return externalQualifier(QString::number(index + 1), ref.sheet);
     });
-    if (!handled)
-        return false;
     if (ambiguous || invalidIndex) {
         emit notice(ambiguous ? uiText(u"有多个同名的源工作簿。请输入完整路径，或从「插入工作簿引用」选择源文件。")
                               : uiText(u"找不到该工作簿链接。请输入源文件名，或从「插入工作簿引用」选择源文件。"));
-        updateSelection();
-        return true;
+        return std::nullopt;
     }
+    return stored;
+}
+
+std::optional<bool> SpreadsheetEditor::editWorkbookFormula(Address address, const QString &text)
+{
+    auto next = m_book;
+    bool unavailable = false;
+    const auto stored = resolveWorkbookFormula(next, text, unavailable);
+    if (!stored) {
+        updateSelection();
+        return false;
+    }
+    if (*stored == text && next.links.size() == m_book.links.size())
+        return std::nullopt;
     const auto before = sheet().cell(address);
-    const auto after = inputCell(next, before, stored);
+    const auto after = inputCell(next, before, *stored);
     if (before != after || next.links.size() != m_book.links.size()) {
+        if (!validateCellChanges({{address, before, after}}, &next)) {
+            updateSelection();
+            return false;
+        }
         next.sheets[next.active].setCell(address, after);
         pushWorkbook(uiText(u"编辑工作簿引用"), std::move(next));
     }

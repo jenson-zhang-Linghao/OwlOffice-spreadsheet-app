@@ -3,11 +3,12 @@
 #include "model/NumberFormat.h"
 
 #include <QFont>
+#include <utility>
 
 namespace hump {
 
-SheetModel::SheetModel(const Workbook &book, const FormulaResults &results, QObject *parent)
-    : QAbstractTableModel(parent), m_book(book), m_results(results)
+SheetModel::SheetModel(const Workbook &book, const FormulaResults &results, QObject *parent, EditCell editCell)
+    : QAbstractTableModel(parent), m_book(book), m_results(results), m_editCell(std::move(editCell))
 {
 }
 
@@ -44,10 +45,16 @@ CellStyle SheetModel::displayStyle(Address address) const
         }
         break;
     }
-    const auto override = m_conditionalStyles.constFind(address.key());
-    if (override != m_conditionalStyles.cend()) {
-        if (override->fill.isValid()) style.background = override->fill;
-        if (override->foreground.isValid()) style.foreground = override->foreground;
+    if (!m_conditionalStats.isEmpty()) {
+        const auto key = address.key();
+        auto entry = m_conditionalStyles.find(key);
+        if (entry == m_conditionalStyles.end()) {
+            if (m_conditionalStyles.size() >= 32'768)
+                m_conditionalStyles.clear();
+            entry = m_conditionalStyles.insert(key, conditionalStyleAt(m_book, m_results, m_book.active, address, m_conditionalStats));
+        }
+        if (entry->fill.isValid()) style.background = entry->fill;
+        if (entry->foreground.isValid()) style.foreground = entry->foreground;
     }
     return style;
 }
@@ -124,15 +131,15 @@ Qt::ItemFlags SheetModel::flags(const QModelIndex &index) const
 
 bool SheetModel::setData(const QModelIndex &index, const QVariant &value, int role)
 {
-    if (role != Qt::EditRole || !index.isValid() || m_book.protectedDocument)
+    if ((role != Qt::EditRole && role != SelectionInputRole) || !index.isValid() || m_book.protectedDocument)
         return false;
-    emit textEdited({index.row(), index.column()}, value.toString());
-    return true;
+    return m_editCell && m_editCell({index.row(), index.column()}, value.toString(), role == SelectionInputRole);
 }
 
 void SheetModel::refresh()
 {
-    m_conditionalStyles = conditionalStyles(m_book.sheets.at(m_book.active), m_results, m_book.active);
+    m_conditionalStyles.clear();
+    m_conditionalStats = prepareConditionalFormats(sheet(), m_results, m_book.active);
     m_chartData.clear();
     for (const auto &chart : sheet().charts)
         m_chartData.append(resolveChartData(m_book, m_results, m_book.active, chart));

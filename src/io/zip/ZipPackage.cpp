@@ -23,28 +23,19 @@ QString archiveError(archive *archive, const QString &message)
 auto writeToDevice(archive *, void *data, const void *bytes, size_t size)
     -> decltype(archive_write_data(nullptr, nullptr, 0))
 {
-    return static_cast<QSaveFile *>(data)->write(static_cast<const char *>(bytes), qint64(size));
+    return static_cast<QIODevice *>(data)->write(static_cast<const char *>(bytes), qint64(size));
 }
 
 }
 
-bool readZip(const QString &path, ZipPackage &parts, QString &error)
+bool readZip(const QString &path, ZipPackage &parts, QString &error, WorkbookReadProgress *progress)
 {
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) {
-        error = file.errorString();
+    const auto stop = progress ? progress->stop.get_token() : std::stop_token{};
+    QByteArray bytes;
+    if (!readWorkbookBytes(path, bytes, MaxPackageBytes, error, uiText(u"无法完整读取工作簿或文件超过 256 MB。"), progress))
         return false;
-    }
-    if (file.size() > MaxPackageBytes) {
-        error = uiText(u"工作簿文件超过 256 MB。");
-        return false;
-    }
-    const auto bytes = file.read(MaxPackageBytes + 1);
-    if (file.error() != QFileDevice::NoError || bytes.size() > MaxPackageBytes) {
-        error = uiText(u"无法完整读取工作簿。");
-        return false;
-    }
-
+    if (progress)
+        progress->begin(WorkbookReadStage::ExtractPackage);
     std::unique_ptr<archive, decltype(&archive_read_free)> reader(archive_read_new(), archive_read_free);
     if (!reader) {
         error = uiText(u"无法初始化 ZIP 读取器。");
@@ -61,7 +52,7 @@ bool readZip(const QString &path, ZipPackage &parts, QString &error)
     int entries = 0;
     archive_entry *entry = nullptr;
     int status = 0;
-    while ((status = archive_read_next_header(reader.get(), &entry)) == ARCHIVE_OK) {
+    while (!stop.stop_requested() && (status = archive_read_next_header(reader.get(), &entry)) == ARCHIVE_OK) {
         if (++entries > 10'000) {
             error = uiText(u"工作簿内的 ZIP 条目过多。");
             return false;
@@ -80,6 +71,8 @@ bool readZip(const QString &path, ZipPackage &parts, QString &error)
         QByteArray data;
         char buffer[32 * 1024];
         for (;;) {
+            if (stop.stop_requested())
+                return false;
             const auto count = archive_read_data(reader.get(), buffer, sizeof(buffer));
             if (count == 0)
                 break;
@@ -96,6 +89,8 @@ bool readZip(const QString &path, ZipPackage &parts, QString &error)
         }
         result.insert(key, std::move(data));
     }
+    if (stop.stop_requested())
+        return false;
     if (status != ARCHIVE_EOF) {
         error = archiveError(reader.get(), uiText(u"工作簿压缩包不完整。"));
         return false;
@@ -104,13 +99,47 @@ bool readZip(const QString &path, ZipPackage &parts, QString &error)
     return true;
 }
 
-bool writeZip(const QString &path, const ZipPackage &parts, QString &error)
+bool readFirstZipPart(const QString &path, QStringView name, QByteArray &data, int limit)
 {
-    QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly)) {
-        error = file.errorString();
+    struct Input {
+        QFile file;
+        char buffer[16 * 1024];
+    } input{QFile(path)};
+    if (!input.file.open(QIODevice::ReadOnly))
         return false;
+    std::unique_ptr<archive, decltype(&archive_read_free)> reader(archive_read_new(), archive_read_free);
+    if (!reader || archive_read_support_format_zip_streamable(reader.get()) != ARCHIVE_OK)
+        return false;
+    const auto read = [](archive *, void *context, const void **bytes)
+        -> decltype(archive_read_data(nullptr, nullptr, 0)) {
+        auto &in = *static_cast<Input *>(context);
+        *bytes = in.buffer;
+        return in.file.read(in.buffer, sizeof(in.buffer));
+    };
+    if (archive_read_open(reader.get(), &input, nullptr, read, nullptr) != ARCHIVE_OK)
+        return false;
+    archive_entry *entry = nullptr;
+    if (archive_read_next_header(reader.get(), &entry) != ARCHIVE_OK || archive_entry_filetype(entry) != S_IFREG
+        || QString::fromUtf8(archive_entry_pathname(entry)) != name)
+        return false;
+    QByteArray buffer(limit + 1, Qt::Uninitialized);
+    qsizetype size = 0;
+    while (size <= limit) {
+        const auto read = archive_read_data(reader.get(), buffer.data() + size, buffer.size() - size);
+        if (read < 0)
+            return false;
+        if (read == 0) {
+            buffer.truncate(size);
+            data = std::move(buffer);
+            return true;
+        }
+        size += read;
     }
+    return false;
+}
+
+bool writeZipContents(QIODevice &file, const ZipPackage &parts, QString &error)
+{
     std::unique_ptr<archive, decltype(&archive_write_free)> writer(archive_write_new(), archive_write_free);
     if (!writer) {
         error = uiText(u"无法初始化 ZIP 写入器。");
@@ -141,6 +170,18 @@ bool writeZip(const QString &path, const ZipPackage &parts, QString &error)
         error = archiveError(writer.get(), uiText(u"无法完成 XLSX 压缩包。"));
         return false;
     }
+    return true;
+}
+
+bool writeZip(const QString &path, const ZipPackage &parts, QString &error)
+{
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        error = file.errorString();
+        return false;
+    }
+    if (!writeZipContents(file, parts, error))
+        return false;
     if (!file.commit()) {
         error = file.errorString();
         return false;

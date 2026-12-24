@@ -12,10 +12,14 @@
 extern "C" {
 struct archive;
 struct archive_entry;
+using ArchiveReadCallback = ssize_t(archive *, void *, const void **);
 using ArchiveWriteCallback = ssize_t(archive *, void *, const void *, size_t);
 
 archive *archive_read_new();
 int archive_read_support_format_zip(archive *);
+int archive_read_support_format_zip_streamable(archive *);
+int archive_read_open(archive *, void *, int (*)(archive *, void *),
+                      ArchiveReadCallback *, int (*)(archive *, void *));
 int archive_read_open_memory(archive *, const void *, size_t);
 int archive_read_next_header(archive *, archive_entry **);
 ssize_t archive_read_data(archive *, void *, size_t);

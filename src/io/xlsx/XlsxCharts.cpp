@@ -4,6 +4,8 @@
 
 #include <QDomDocument>
 #include <QXmlStreamWriter>
+#include <algorithm>
+#include <cmath>
 
 using namespace Qt::StringLiterals;
 
@@ -102,6 +104,57 @@ void solidFill(QXmlStreamWriter &xml, const QColor &color)
     xml.writeEndElement();
 }
 
+// The order matches ChartLabelPosition.
+constexpr std::array<QStringView, 10> LabelPositions{u"", u"ctr", u"inBase", u"inEnd", u"outEnd", u"t", u"b", u"l", u"r", u"bestFit"};
+
+void writeLabels(QXmlStreamWriter &xml, ChartLabels labels)
+{
+    xml.writeStartElement(u"c:dLbls"_s);
+    if (labels.position != ChartLabelPosition::Automatic)
+        attributeElement(xml, u"dLblPos"_s, LabelPositions.at(size_t(labels.position)));
+    attributeElement(xml, u"showLegendKey"_s, u"0");
+    attributeElement(xml, u"showVal"_s, labels.value ? u"1" : u"0");
+    attributeElement(xml, u"showCatName"_s, labels.category ? u"1" : u"0");
+    attributeElement(xml, u"showSerName"_s, labels.series ? u"1" : u"0");
+    attributeElement(xml, u"showPercent"_s, labels.percent ? u"1" : u"0");
+    xml.writeEndElement();
+}
+
+bool enabled(const QDomElement &node, QStringView field)
+{
+    const auto element = child(node, field);
+    if (element.isNull())
+        return false;
+    const auto value = element.attribute(u"val"_s, u"1"_s);
+    return value == u"1" || value == u"true";
+}
+
+ChartLabels readLabels(const QDomElement &node, bool &advanced, ChartLabels defaults = {})
+{
+    if (node.isNull())
+        return defaults;
+    if (enabled(node, u"delete"))
+        return {};
+    const auto numberFormat = child(node, u"numFmt").attribute(u"formatCode"_s);
+    const auto separator = child(node, u"separator").text();
+    advanced |= !child(node, u"dLbl").isNull() || enabled(node, u"showLegendKey") || enabled(node, u"showBubbleSize")
+        || (!numberFormat.isEmpty() && numberFormat != u"General")
+        || (!separator.isEmpty() && separator != u", ");
+    auto position = defaults.position;
+    if (const auto raw = val(node, u"dLblPos"); !raw.isEmpty()) {
+        const auto item = std::ranges::find(LabelPositions, raw);
+        if (item != LabelPositions.end())
+            position = ChartLabelPosition(item - LabelPositions.begin());
+        else
+            advanced = true;
+    }
+    const auto read = [&](QStringView key, bool fallback) {
+        return child(node, key).isNull() ? fallback : enabled(node, key);
+    };
+    return {read(u"showVal", defaults.value), read(u"showCatName", defaults.category),
+            read(u"showSerName", defaults.series), read(u"showPercent", defaults.percent), position};
+}
+
 void writeSeries(QXmlStreamWriter &xml, const QString &owner, ChartKind kind, const ChartSeriesData &series, int index)
 {
     xml.writeStartElement(u"c:ser"_s);
@@ -132,6 +185,11 @@ void writeSeries(QXmlStreamWriter &xml, const QString &owner, ChartKind kind, co
         xml.writeEndElement();
         xml.writeEndElement();
     }
+    if (series.binding.labels) {
+        auto labels = *series.binding.labels;
+        labels.percent &= circularChart(kind);
+        writeLabels(xml, labels);
+    }
     if (kind == ChartKind::Scatter) {
         xml.writeStartElement(u"c:xVal"_s);
         writeSeriesValues(xml, series.binding.categories, owner, series.categories, true);
@@ -149,29 +207,38 @@ void writeSeries(QXmlStreamWriter &xml, const QString &owner, ChartKind kind, co
     xml.writeEndElement();
 }
 
-void writeAxis(QXmlStreamWriter &xml, bool values, bool primary, ChartKind kind)
+void writeTitle(QXmlStreamWriter &xml, const QString &title);
+
+void writeAxis(QXmlStreamWriter &xml, const ChartAxis &axis, bool numeric, bool category, ChartKind kind,
+               int id, int crossId, bool secondary = false)
 {
     const bool bar = kind == ChartKind::Bar;
-    xml.writeStartElement(values ? u"c:valAx"_s : u"c:catAx"_s);
-    attributeElement(xml, u"axId"_s, primary ? u"100" : u"200");
+    xml.writeStartElement(numeric ? u"c:valAx"_s : u"c:catAx"_s);
+    attributeElement(xml, u"axId"_s, QString::number(id));
     xml.writeStartElement(u"c:scaling"_s);
-    attributeElement(xml, u"orientation"_s, bar && primary ? u"maxMin" : u"minMax");
+    attributeElement(xml, u"orientation"_s, axis.reversed != (bar && category) ? u"maxMin" : u"minMax");
+    if (numeric && axis.maximum)
+        attributeElement(xml, u"max"_s, QString::number(*axis.maximum, 'g', 17));
+    if (numeric && axis.minimum)
+        attributeElement(xml, u"min"_s, QString::number(*axis.minimum, 'g', 17));
     xml.writeEndElement();
-    attributeElement(xml, u"delete"_s, u"0");
-    attributeElement(xml, u"axPos"_s, primary == bar ? u"l" : u"b");
-    if (!primary)
+    attributeElement(xml, u"delete"_s, axis.visible ? u"0" : u"1");
+    attributeElement(xml, u"axPos"_s, secondary && !category ? u"r" : category == bar ? u"l" : u"b");
+    if (axis.gridLines)
         xml.writeEmptyElement(u"c:majorGridlines"_s);
-    if (values) {
+    if (!axis.title.isEmpty())
+        writeTitle(xml, axis.title);
+    if (numeric) {
         xml.writeEmptyElement(u"c:numFmt"_s);
         xml.writeAttribute(u"formatCode"_s, u"General");
         xml.writeAttribute(u"sourceLinked"_s, u"1");
     }
     attributeElement(xml, u"tickLblPos"_s, u"nextTo");
-    attributeElement(xml, u"crossAx"_s, primary ? u"200" : u"100");
-    attributeElement(xml, u"crosses"_s, u"autoZero");
-    if (values) {
+    attributeElement(xml, u"crossAx"_s, QString::number(crossId));
+    attributeElement(xml, u"crosses"_s, secondary && !category ? u"max" : u"autoZero");
+    if (numeric && kind != ChartKind::Scatter) {
         attributeElement(xml, u"crossBetween"_s, u"between");
-    } else {
+    } else if (!numeric) {
         attributeElement(xml, u"auto"_s, u"1");
         attributeElement(xml, u"lblAlgn"_s, u"ctr");
         attributeElement(xml, u"lblOffset"_s, u"100");
@@ -193,20 +260,42 @@ void writeTitle(QXmlStreamWriter &xml, const QString &title)
         xml.writeEndElement();
 }
 
-ChartReference parseChartFormula(QString text)
+QString readTitle(const QDomElement &shape)
 {
-    text = text.trimmed();
-    if (text.startsWith(u'='))
-        text.remove(0, 1);
-    const auto span = referenceAt(text, 0);
-    if (!span || span->start != 0 || span->end != text.size() || !span->first.workbook.isEmpty())
+    const auto title = child(child(shape, u"title"), u"tx");
+    const auto runs = title.elementsByTagNameNS(QStringView(ArtNs).toString(), u"t"_s);
+    QString text;
+    for (int i = 0; i < runs.size(); ++i)
+        text += decodeExcelText(runs.at(i).toElement().text());
+    return text.isEmpty() ? decodeExcelText(child(title, u"v").text()) : text;
+}
+
+ChartAxis readAxis(const QDomElement &node, bool defaultReverse, bool &advanced)
+{
+    const auto scale = child(node, u"scaling");
+    const auto bound = [&](QStringView name) -> std::optional<double> {
+        const auto raw = val(scale, name);
+        if (raw.isEmpty())
+            return {};
+        bool ok = false;
+        const auto number = raw.toDouble(&ok);
+        if (ok && std::isfinite(number))
+            return number;
+        advanced = true;
         return {};
-    const auto first = span->first.address;
-    const auto last = span->last.value_or(span->first);
-    if (!last.workbook.isEmpty() || (last.qualified && last.sheet.compare(span->first.sheet, Qt::CaseInsensitive) != 0))
-        return {};
-    return {span->first.sheet, {{qMin(first.row, last.address.row), qMin(first.column, last.address.column)},
-                               {qMax(first.row, last.address.row), qMax(first.column, last.address.column)}}};
+    };
+    ChartAxis axis{readTitle(node), bound(u"min"), bound(u"max"), !enabled(node, u"delete"),
+                   (val(scale, u"orientation") == u"maxMin") != defaultReverse,
+                   !child(node, u"majorGridlines").isNull()};
+    advanced |= !child(scale, u"logBase").isNull() || node.localName() == u"dateAx"
+        || !child(node, u"minorGridlines").isNull() || !child(node, u"majorUnit").isNull()
+        || !child(node, u"minorUnit").isNull();
+    if (axis.minimum && axis.maximum && *axis.minimum >= *axis.maximum) {
+        axis.minimum.reset();
+        axis.maximum.reset();
+        advanced = true;
+    }
+    return axis;
 }
 
 QList<Value> readCache(const QDomElement &nodes, bool numeric)
@@ -242,7 +331,7 @@ void readSeriesSource(const QDomElement &parent, ChartReference &ref, QList<Valu
     const auto node = parent.firstChildElement();
     const auto type = node.localName();
     if (type == u"numRef" || type == u"strRef") {
-        ref = parseChartFormula(child(node, u"f").text());
+        ref = parseChartReference(child(node, u"f").text());
         advanced |= !ref.range.isValid() || ref.range.size() > MaxChartCells;
         const bool numbers = type == u"numRef";
         fallback = readCache(child(node, numbers ? u"numCache" : u"strCache"), numbers);
@@ -270,37 +359,65 @@ QByteArray writeChart(const Workbook &book, const FormulaResults &results, int s
     attributeElement(xml, u"autoTitleDeleted"_s, chart.title.isEmpty() ? u"1" : u"0");
     xml.writeStartElement(u"c:plotArea"_s);
     xml.writeEmptyElement(u"c:layout"_s);
-    const auto kind = chart.kind;
-    xml.writeStartElement(u"c:"_s + tag(kind));
-    const bool bars = kind == ChartKind::Column || kind == ChartKind::Bar;
-    if (bars) {
-        attributeElement(xml, u"barDir"_s, kind == ChartKind::Bar ? u"bar" : u"col");
-        attributeElement(xml, u"grouping"_s, u"clustered");
-    } else if (kind == ChartKind::Line || kind == ChartKind::Area) {
-        attributeElement(xml, u"grouping"_s, u"standard");
-    } else if (kind == ChartKind::Scatter) {
-        attributeElement(xml, u"scatterStyle"_s, u"marker");
-    } else if (kind == ChartKind::Radar) {
-        attributeElement(xml, u"radarStyle"_s, u"marker");
-    }
-    attributeElement(xml, u"varyColors"_s, circularChart(kind) ? u"1" : u"0");
     const auto data = resolveChartData(book, results, sheet, chart);
-    for (int index = 0; index < data.size(); ++index)
-        writeSeries(xml, book.sheets.at(sheet).name, kind, data.at(index), index);
-    if (bars)
-        attributeElement(xml, u"gapWidth"_s, u"95");
-    if (circularChart(kind)) {
-        attributeElement(xml, u"firstSliceAng"_s, u"270");
-        if (kind == ChartKind::Doughnut)
-            attributeElement(xml, u"holeSize"_s, u"52");
-    } else {
-        attributeElement(xml, u"axId"_s, u"100");
-        attributeElement(xml, u"axId"_s, u"200");
+    const auto graph = [&](ChartKind kind, int group, int categoryId, int valueId) {
+        xml.writeStartElement(u"c:"_s + tag(kind));
+        const bool bars = kind == ChartKind::Column || kind == ChartKind::Bar;
+        if (bars) {
+            attributeElement(xml, u"barDir"_s, kind == ChartKind::Bar ? u"bar" : u"col");
+            attributeElement(xml, u"grouping"_s, u"clustered");
+        } else if (kind == ChartKind::Line || kind == ChartKind::Area) {
+            attributeElement(xml, u"grouping"_s, u"standard");
+        } else if (kind == ChartKind::Scatter) {
+            attributeElement(xml, u"scatterStyle"_s, u"marker");
+        } else if (kind == ChartKind::Radar) {
+            attributeElement(xml, u"radarStyle"_s, u"marker");
+        }
+        attributeElement(xml, u"varyColors"_s, circularChart(kind) ? u"1" : u"0");
+        for (int index = 0; index < data.size(); ++index) {
+            const auto &series = data.at(index);
+            const int role = chart.kind == ChartKind::Column && series.binding.line ? (series.binding.secondary ? 2 : 1) : 0;
+            if (role == group)
+                writeSeries(xml, book.sheets.at(sheet).name, kind, series, index);
+        }
+        auto labels = chart.labels;
+        labels.percent &= circularChart(kind);
+        if (labels.any())
+            writeLabels(xml, labels);
+        if (bars)
+            attributeElement(xml, u"gapWidth"_s, u"95");
+        if (circularChart(kind)) {
+            attributeElement(xml, u"firstSliceAng"_s, u"270");
+            if (kind == ChartKind::Doughnut)
+                attributeElement(xml, u"holeSize"_s, u"52");
+        } else {
+            attributeElement(xml, u"axId"_s, QString::number(categoryId));
+            attributeElement(xml, u"axId"_s, QString::number(valueId));
+        }
+        xml.writeEndElement();
+    };
+    const bool combo = chart.kind == ChartKind::Column;
+    const bool line = combo && std::ranges::any_of(data, [](const auto &series) {
+        return series.binding.line && !series.binding.secondary;
+    });
+    const bool secondary = combo && std::ranges::any_of(data, [](const auto &series) {
+        return series.binding.line && series.binding.secondary;
+    });
+    graph(chart.kind, 0, 100, 200);
+    if (line)
+        graph(ChartKind::Line, 1, 100, 200);
+    if (secondary)
+        graph(ChartKind::Line, 2, 300, 400);
+    if (!circularChart(chart.kind)) {
+        writeAxis(xml, chart.categoryAxis, chart.kind == ChartKind::Scatter, true, chart.kind, 100, 200);
+        writeAxis(xml, chart.valueAxis, true, false, chart.kind, 200, 100);
     }
-    xml.writeEndElement();
-    if (!circularChart(kind)) {
-        writeAxis(xml, kind == ChartKind::Scatter, true, kind);
-        writeAxis(xml, true, false, kind);
+    if (secondary) {
+        ChartAxis hiddenCategory;
+        hiddenCategory.visible = false;
+        hiddenCategory.reversed = chart.categoryAxis.reversed;
+        writeAxis(xml, hiddenCategory, false, true, chart.kind, 300, 400, true);
+        writeAxis(xml, chart.secondaryAxis, true, false, chart.kind, 400, 300, true);
     }
     xml.writeEndElement();
     if (chart.legend) {
@@ -323,56 +440,105 @@ bool readChart(const QByteArray &bytes, SheetChart &chart, bool &advanced)
     const auto root = xml.documentElement();
     const auto shape = child(root, u"chart");
     const auto plot = child(shape, u"plotArea");
-    QDomElement graph;
+    QList<QDomElement> graphs;
+    QHash<QString, QDomElement> axes;
     for (auto node = plot.firstChildElement(); !node.isNull(); node = node.nextSiblingElement()) {
-        if (node.localName().endsWith(u"Chart")) {
-            if (!graph.isNull())
-                return false;
-            graph = node;
-        } else if (node.localName() == u"valAx" || node.localName() == u"catAx" || node.localName() == u"dateAx") {
-            const auto scale = child(node, u"scaling");
-            advanced |= !child(scale, u"min").isNull() || !child(scale, u"max").isNull() || !child(scale, u"logBase").isNull();
-        }
+        if (node.localName().endsWith(u"Chart"))
+            graphs.append(node);
+        else if (node.localName() == u"valAx" || node.localName() == u"catAx" || node.localName() == u"dateAx")
+            axes.insert(val(node, u"axId"), node);
     }
-    if (graph.isNull())
+    if (graphs.isEmpty() || graphs.size() > 3)
         return false;
+    if (graphs.size() > 1) {
+        const auto columns = std::ranges::find_if(graphs, [](const QDomElement &graph) {
+            return graph.localName() == u"barChart" && val(graph, u"barDir") == u"col";
+        });
+        if (columns == graphs.end())
+            return false;
+        std::iter_swap(graphs.begin(), columns);
+    }
+    const auto graph = graphs.first();
     const auto type = std::ranges::find_if(ChartKinds, [&](ChartKind candidate) { return tag(candidate) == graph.localName(); });
     if (type == ChartKinds.end())
         return false;
     chart.kind = *type == ChartKind::Column && val(graph, u"barDir") == u"bar" ? ChartKind::Bar : *type;
-    const auto grouping = val(graph, u"grouping");
-    if (!grouping.isEmpty() && grouping != u"clustered" && grouping != u"standard")
-        return false;
-    const auto scatter = val(graph, u"scatterStyle");
-    if (chart.kind == ChartKind::Scatter && !scatter.isEmpty() && scatter != u"marker")
-        advanced = true;
-    const auto title = child(child(shape, u"title"), u"tx");
-    const auto runs = title.elementsByTagNameNS(QStringView(ArtNs).toString(), u"t"_s);
-    for (int i = 0; i < runs.size(); ++i)
-        chart.title += decodeExcelText(runs.at(i).toElement().text());
-    if (chart.title.isEmpty())
-        chart.title = decodeExcelText(child(title, u"v").text());
+    chart.title = readTitle(shape);
     chart.legend = !child(shape, u"legend").isNull();
-    advanced |= !child(graph, u"dLbls").isNull() || !child(shape, u"view3D").isNull();
-    const bool xy = chart.kind == ChartKind::Scatter;
-    for (auto node = graph.firstChildElement(); !node.isNull(); node = node.nextSiblingElement()) {
-        if (node.localName() != u"ser")
-            continue;
-        if (chart.bindings.size() >= MaxChartSeries)
-            return false;
-        ChartBinding entry;
-        QList<Value> name;
-        const auto tx = child(node, u"tx");
-        readSeriesSource(tx, entry.title, name, advanced);
-        entry.name = name.value(0).display();
-        if (entry.name.isEmpty())
-            entry.name = decodeExcelText(child(tx, u"v").text());
-        readSeriesSource(child(node, xy ? u"xVal" : u"cat"), entry.categories, entry.categoryCache, advanced);
-        readSeriesSource(child(node, xy ? u"yVal" : u"val"), entry.values, entry.valueCache, advanced);
-        advanced |= !child(node, u"dPt").isNull() || !child(node, u"dLbls").isNull()
-            || !child(node, u"trendline").isNull() || !child(node, u"errBars").isNull();
-        chart.bindings.append(std::move(entry));
+    chart.labels = readLabels(child(graph, u"dLbls"), advanced);
+    advanced |= !child(shape, u"view3D").isNull();
+    const auto axisIds = [](const QDomElement &element) {
+        QStringList ids;
+        for (auto axis = element.firstChildElement(); !axis.isNull(); axis = axis.nextSiblingElement()) {
+            if (axis.localName() == u"axId")
+                ids.append(axis.attribute(u"val"_s));
+        }
+        return ids;
+    };
+    const auto primary = axisIds(graph);
+    if (primary.size() == 2) {
+        const bool xy = chart.kind == ChartKind::Scatter;
+        const auto first = axes.value(primary.at(0));
+        const auto second = axes.value(primary.at(1));
+        const bool swapped = xy ? val(first, u"axPos") == u"l" || val(first, u"axPos") == u"r"
+                                : first.localName() == u"valAx";
+        chart.categoryAxis = readAxis(swapped ? second : first, chart.kind == ChartKind::Bar, advanced);
+        chart.valueAxis = readAxis(swapped ? first : second, false, advanced);
     }
+    QList<std::pair<int, ChartBinding>> sorted;
+    QString secondaryId;
+    for (int group = 0; group < graphs.size(); ++group) {
+        const auto current = graphs.at(group);
+        const auto grouping = val(current, u"grouping");
+        if ((group > 0 && current.localName() != u"lineChart")
+            || (!grouping.isEmpty() && grouping != u"clustered" && grouping != u"standard"))
+            return false;
+        const auto ids = axisIds(current);
+        const bool secondary = group > 0 && ids != primary;
+        if (secondary) {
+            if (ids.size() != 2)
+                return false;
+            auto second = axes.value(ids.at(1));
+            if (second.localName() != u"valAx")
+                second = axes.value(ids.at(0));
+            const auto id = val(second, u"axId");
+            if (id.isEmpty() || (!secondaryId.isEmpty() && secondaryId != id))
+                return false;
+            secondaryId = id;
+            chart.secondaryAxis = readAxis(second, false, advanced);
+        }
+        const auto scatter = val(current, u"scatterStyle");
+        const bool xy = chart.kind == ChartKind::Scatter;
+        advanced |= xy && !scatter.isEmpty() && scatter != u"marker";
+        const auto defaults = group == 0 ? chart.labels : readLabels(child(current, u"dLbls"), advanced);
+        for (auto node = current.firstChildElement(); !node.isNull(); node = node.nextSiblingElement()) {
+            if (node.localName() != u"ser")
+                continue;
+            if (sorted.size() >= MaxChartSeries)
+                return false;
+            ChartBinding entry;
+            entry.line = group != 0;
+            entry.secondary = secondary;
+            QList<Value> name;
+            const auto tx = child(node, u"tx");
+            readSeriesSource(tx, entry.title, name, advanced);
+            entry.name = name.value(0).display();
+            if (entry.name.isEmpty())
+                entry.name = decodeExcelText(child(tx, u"v").text());
+            readSeriesSource(child(node, xy ? u"xVal" : u"cat"), entry.categories, entry.categoryCache, advanced);
+            readSeriesSource(child(node, xy ? u"yVal" : u"val"), entry.values, entry.valueCache, advanced);
+            const auto labels = child(node, u"dLbls");
+            if (!labels.isNull() || defaults != chart.labels)
+                entry.labels = readLabels(labels, advanced, defaults);
+            advanced |= !child(node, u"dPt").isNull() || !child(node, u"trendline").isNull() || !child(node, u"errBars").isNull();
+            bool ordered = false;
+            const int order = val(node, u"order").toInt(&ordered);
+            sorted.append({ordered ? order : int(sorted.size()), std::move(entry)});
+        }
+    }
+    std::stable_sort(sorted.begin(), sorted.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+    for (auto &series : sorted)
+        chart.bindings.append(std::move(series.second));
     return true;
 }
 

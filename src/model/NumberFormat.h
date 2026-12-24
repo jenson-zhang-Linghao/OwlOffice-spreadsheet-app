@@ -13,6 +13,7 @@ QString builtinNumberFormat(int id);
 int builtinNumberFormatId(const QString &format);
 NumberFormatKind numberFormatKind(QStringView code);
 std::optional<double> excelDateSerial(QDate date, bool date1904);
+QDate dateFromExcelSerial(double serial, bool date1904);
 QString displayValue(const Value &value, const CellStyle &style, bool date1904);
 
 }

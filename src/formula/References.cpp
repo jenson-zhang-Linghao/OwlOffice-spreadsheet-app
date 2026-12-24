@@ -8,9 +8,16 @@ namespace hump {
 namespace {
 
 const auto SheetQualifier = u"(?<sheet>'(?:[^']|'')+'|(?:\\[[^\\[\\]'!\\r\\n]+\\])?[\\p{L}\\p{N}_\\\\][\\p{L}\\p{N}_.\\\\]*)!"_s;
-const QRegularExpression Reference(u"(?:"_s + SheetQualifier + u")?"
-                                   u"(?<cell>\\$?[a-z]{1,3}\\$?[1-9][0-9]{0,6})(?![\\p{L}\\p{N}_.(])"_s,
-                                   QRegularExpression::CaseInsensitiveOption);
+const auto OptionalSheet = u"(?:"_s + SheetQualifier + u")?"_s;
+const auto ReferenceCell = uR"((?<cell>\$?[a-z]{1,3}\$?[1-9][0-9]{0,6})(?![\p{L}\p{N}_.(]))"_s;
+const auto NameIdentifier = uR"((?<name>[\p{L}_\\][\p{L}\p{N}_.]*))"_s;
+const QRegularExpression Reference(OptionalSheet + ReferenceCell, QRegularExpression::CaseInsensitiveOption);
+const auto QualifiedName = OptionalSheet + NameIdentifier;
+const auto WholeArea = uR"((?:(?<c1>\$?[a-z]{1,3})\s*:\s*(?<c2>\$?[a-z]{1,3})|(?<r1>\$?[1-9][0-9]{0,6})\s*:\s*(?<r2>\$?[1-9][0-9]{0,6}))(?![\p{L}\p{N}_.]))"_s;
+const auto FormulaToken = OptionalSheet + u"(?:"_s + WholeArea + u"|" + ReferenceCell + u"|" + NameIdentifier + u")";
+const auto OtherTokens = uR"rx("(?:[^"]|"")*"|#[\p{L}/]+[!?]?|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?(?![\p{L}\p{N}_.!])|)rx"_s;
+const auto Bracketed = uR"(\[(?:[^\[\]]|\[[^\[\]]*\])*\])"_s;
+const QRegularExpression FormulaTokens(OtherTokens + FormulaToken + u"|" + Bracketed, Reference.patternOptions());
 
 QString unquote(QString sheet)
 {
@@ -58,6 +65,12 @@ QString spelling(const FormulaReference &reference, QStringView prefix)
     return result + QString::number(reference.address.row + 1);
 }
 
+QString areaEndpoint(bool columns, int index, bool absolute)
+{
+    const auto label = columns ? columnName(index) : QString::number(index + 1);
+    return absolute ? u'$' + label : label;
+}
+
 struct ReferenceToken
 {
     FormulaReference reference;
@@ -68,12 +81,9 @@ struct ReferenceToken
 template<class Rewrite>
 QString rewriteReferences(const QString &formula, Rewrite rewrite)
 {
-    // Consume string literals and names whole, so A1 inside "A1" or NAME_A1 stays literal.
-    static const QRegularExpression tokens(u"\"(?:[^\"]|\"\")*\"|" +
-        Reference.pattern() + u"|[\\p{L}\\p{N}_.]+"_s, Reference.patternOptions());
     QString result;
     qsizetype pos = 0;
-    auto matches = tokens.globalMatch(formula);
+    auto matches = FormulaTokens.globalMatch(formula);
     while (matches.hasNext()) {
         const auto match = matches.next();
         result += QStringView(formula).sliced(pos, match.capturedStart() - pos);
@@ -94,23 +104,18 @@ QString rewriteReferences(const QString &formula, Rewrite rewrite)
 }
 
 template<class Rewrite>
-QString rewriteExternalAreas(const QString &formula, Rewrite rewrite)
+QString rewriteWorkbookAreas(const QString &formula, Rewrite rewrite)
 {
-    if (!formula.contains(u'['))
+    if (!formula.contains(u':'))
         return formula;
-    static const QRegularExpression tokens(u"\"(?:[^\"]|\"\")*\"|"_s + SheetQualifier
-        + u"(?:(?<c1>\\$?[a-z]{1,3})\\s*:\\s*(?<c2>\\$?[a-z]{1,3})|(?<r1>\\$?[1-9][0-9]{0,6})\\s*:\\s*(?<r2>\\$?[1-9][0-9]{0,6}))"
-          u"(?![\\p{L}\\p{N}_.])"_s, QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression tokens(uR"rx("(?:[^"]|"")*"|(?<![\p{L}\p{N}_.\]$]))rx"_s
+        + OptionalSheet + WholeArea + u"|" + Bracketed, Reference.patternOptions());
     QString result;
     qsizetype pos = 0;
     auto matches = tokens.globalMatch(formula);
     while (matches.hasNext()) {
         const auto match = matches.next();
-        if (!match.hasCaptured(u"sheet"))
-            continue;
-        FormulaReference ref;
-        applyQualifier(ref, match.captured(u"sheet"));
-        if (ref.workbook.isEmpty())
+        if (!match.hasCaptured(u"c1") && !match.hasCaptured(u"r1"))
             continue;
         const bool columns = match.hasCaptured(u"c1");
         const auto first = match.capturedView(columns ? u"c1" : u"r1");
@@ -123,14 +128,75 @@ QString rewriteExternalAreas(const QString &formula, Rewrite rewrite)
         const int b = value(last);
         if (a < 0 || b < 0)
             continue;
-        result += QStringView(formula).sliced(pos, match.capturedStart() - pos);
         const auto prefixLength = match.capturedStart(columns ? u"c1" : u"r1") - match.capturedStart();
-        result += rewrite(match.capturedView().left(prefixLength), columns, a, b, first.startsWith(u'$'), last.startsWith(u'$'));
+        const auto replacement = rewrite(match.capturedView().left(prefixLength), columns, a, b,
+                                         first.startsWith(u'$'), last.startsWith(u'$'));
+        if (replacement.isNull())
+            continue;
+        result += QStringView(formula).sliced(pos, match.capturedStart() - pos);
+        result += replacement;
         pos = match.capturedEnd();
     }
     return pos == 0 ? formula : result + QStringView(formula).sliced(pos);
 }
 
+}
+
+std::optional<FormulaNameReference> formulaNameAt(const QString &formula, qsizetype offset)
+{
+    static const QRegularExpression pattern(QualifiedName);
+    const auto match = pattern.match(formula, offset, QRegularExpression::NormalMatch,
+                                     QRegularExpression::AnchorAtOffsetMatchOption);
+    if (!match.hasMatch())
+        return std::nullopt;
+    FormulaReference qualifier;
+    applyQualifier(qualifier, match.captured(u"sheet"));
+    if (!qualifier.workbook.isEmpty())
+        return std::nullopt;
+    return FormulaNameReference{match.captured(u"name"), qualifier.sheet, match.capturedLength()};
+}
+
+QString rewriteFormulaNames(const QString &formula,
+                            const std::function<QString(const FormulaNameReference &, QStringView)> &rewrite)
+{
+    QString result;
+    qsizetype pos = 0;
+    auto matches = FormulaTokens.globalMatch(formula);
+    while (matches.hasNext()) {
+        const auto match = matches.next();
+        if (!match.hasCaptured(u"name") && (!match.hasCaptured(u"cell") || matchedReference(match).address.isValid()))
+            continue;
+        const auto suffix = QStringView(formula).sliced(match.capturedEnd()).trimmed();
+        if (suffix.startsWith(u'(') || suffix.startsWith(u'['))
+            continue;
+        const auto ref = formulaNameAt(formula, match.capturedStart());
+        if (!ref || ref->length != match.capturedLength() || (ref->sheet.isEmpty() && (ref->name.compare(u"TRUE", Qt::CaseInsensitive) == 0
+                                             || ref->name.compare(u"FALSE", Qt::CaseInsensitive) == 0)))
+            continue;
+        const auto replacement = rewrite(*ref, match.capturedView());
+        if (replacement.isNull())
+            continue;
+        result += QStringView(formula).sliced(pos, match.capturedStart() - pos);
+        result += replacement;
+        pos = match.capturedEnd();
+    }
+    return pos == 0 ? formula : result + QStringView(formula).sliced(pos);
+}
+
+QString absoluteFormulaRange(QStringView sheet, Range range)
+{
+    if (!range.isValid())
+        return {};
+    const auto prefix = quote(sheet.toString());
+    if (range.first.row == 0 && range.last.row == MaxRows - 1)
+        return prefix + u'$' + columnName(range.first.column) + u":$" + columnName(range.last.column);
+    if (range.first.column == 0 && range.last.column == MaxColumns - 1)
+        return prefix + u'$' + QString::number(range.first.row + 1) + u":$" + QString::number(range.last.row + 1);
+    const auto endpoint = [](Address at) {
+        return u'$' + columnName(at.column) + u'$' + QString::number(at.row + 1);
+    };
+    const auto first = prefix + endpoint(range.first);
+    return range.first == range.last ? first : first + u':' + endpoint(range.last);
 }
 
 int FormulaReference::linkIndex() const
@@ -175,7 +241,7 @@ QString rewriteExternalReferences(const QString &formula, const std::function<QS
 
 QString expandWorkbookAreas(const QString &formula)
 {
-    return rewriteExternalAreas(formula, [](QStringView prefix, bool columns, int a, int b, bool, bool) {
+    return rewriteWorkbookAreas(formula, [](QStringView prefix, bool columns, int a, int b, bool, bool) {
         const Address first = columns ? Address{0, a} : Address{a, 0};
         const Address last = columns ? Address{MaxRows - 1, b} : Address{b, MaxColumns - 1};
         return prefix + first.name() + u':' + last.name();
@@ -255,7 +321,7 @@ QString shiftFormula(const QString &formula, int rows, int columns)
             reference.address.column += columns;
         return spelling(reference, token.prefix);
     });
-    return rewriteExternalAreas(cells, [=](QStringView prefix, bool columnRange, int a, int b, bool absoluteA, bool absoluteB) {
+    return rewriteWorkbookAreas(cells, [=](QStringView prefix, bool columnRange, int a, int b, bool absoluteA, bool absoluteB) {
         const auto spelling = [&](int index, bool absolute) {
             const auto shifted = index + (absolute ? 0 : columnRange ? columns : rows);
             if (shifted < 0 || shifted >= (columnRange ? MaxColumns : MaxRows))
@@ -290,9 +356,10 @@ QStringList formulaReferences(const QString &formula)
     return unique;
 }
 
-QList<SheetReference> resolvedFormulaReferences(const Workbook &book, int sheet, const QString &formula)
+static void appendFormulaReferences(const Workbook &book, int sheet, const QString &formula,
+                                    QList<SheetReference> &references, QSet<int> &visiting,
+                                    QSet<QPair<int, int>> &visited)
 {
-    QList<SheetReference> references;
     std::optional<FormulaReferenceSpan> pending;
     const auto append = [&] {
         if (!pending)
@@ -309,8 +376,9 @@ QList<SheetReference> resolvedFormulaReferences(const Workbook &book, int sheet,
         references.append({target, {{qMin(a.row, b.row), qMin(a.column, b.column)},
                                     {qMax(a.row, b.row), qMax(a.column, b.column)}}});
     };
-    rewriteReferences(formula, [&](ReferenceToken token, qsizetype begin, qsizetype end) {
-        if (pending && !pending->last && QStringView(formula).sliced(pending->end, begin - pending->end).trimmed() == u":") {
+    const auto expanded = expandWorkbookAreas(formula);
+    rewriteReferences(expanded, [&](ReferenceToken token, qsizetype begin, qsizetype end) {
+        if (pending && !pending->last && QStringView(expanded).sliced(pending->end, begin - pending->end).trimmed() == u":") {
             pending->last = token.reference;
             append();
             pending.reset();
@@ -321,7 +389,61 @@ QList<SheetReference> resolvedFormulaReferences(const Workbook &book, int sheet,
         return token.raw.toString();
     });
     append();
+    if (book.definedNames.isEmpty() || visiting.size() >= 128)
+        return;
+    rewriteFormulaNames(expanded, [&](const FormulaNameReference &ref, QStringView) -> QString {
+        const int index = book.resolveDefinedName(ref.name, sheet, ref.sheet);
+        if (index < 0 || visiting.contains(index))
+            return {};
+        const auto &entry = book.definedNames.at(index);
+        const int context = entry.scope.isEmpty() ? sheet : book.sheetIndex(entry.scope);
+        const auto key = qMakePair(index, context);
+        if (!visited.contains(key)) {
+            visited.insert(key);
+            visiting.insert(index);
+            appendFormulaReferences(book, context, entry.formula, references, visiting, visited);
+            visiting.remove(index);
+        }
+        return {};
+    });
+
+}
+
+QList<SheetReference> resolvedFormulaReferences(const Workbook &book, int sheet, const QString &formula)
+{
+    QList<SheetReference> references;
+    QSet<int> visiting;
+    QSet<QPair<int, int>> visited;
+    appendFormulaReferences(book, sheet, formula, references, visiting, visited);
     return references;
+}
+
+std::optional<SheetReference> resolvedFormulaRange(const Workbook &book, int sheet, const QString &formula)
+{
+    auto text = formula.trimmed();
+    if (text.startsWith(u'='))
+        text = text.sliced(1).trimmed();
+    QSet<int> visited;
+    for (int depth = 0; depth < 128; ++depth) {
+        const auto expanded = expandWorkbookAreas(text);
+        const auto range = referenceAt(expanded, 0);
+        if (range && range->start == 0 && range->end == expanded.size()) {
+            const auto matches = resolvedFormulaReferences(book, sheet, expanded);
+            return matches.size() == 1 ? std::optional(matches.first()) : std::nullopt;
+        }
+        const auto ref = formulaNameAt(text, 0);
+        if (!ref || ref->length != text.size())
+            break;
+        const int index = book.resolveDefinedName(ref->name, sheet, ref->sheet);
+        if (index < 0 || visited.contains(index))
+            break;
+        visited.insert(index);
+        const auto &entry = book.definedNames.at(index);
+        if (!entry.scope.isEmpty())
+            sheet = book.sheetIndex(entry.scope);
+        text = entry.formula;
+    }
+    return std::nullopt;
 }
 
 QList<ExternalReference> externalFormulaReferences(const QString &formula)
@@ -353,21 +475,68 @@ QList<ExternalReference> externalFormulaReferences(const QString &formula)
 
 QString renameFormulaSheet(const QString &formula, const QString &oldName, const QString &newName)
 {
-    return rewriteReferences(formula, [&](ReferenceToken token, qsizetype, qsizetype) {
+    const auto areas = rewriteWorkbookAreas(formula, [&](QStringView prefix, bool columns, int a, int b,
+                                                        bool absoluteA, bool absoluteB) -> QString {
+        if (prefix.isEmpty())
+            return {};
+        FormulaReference ref;
+        applyQualifier(ref, prefix.chopped(1).toString());
+        if (!ref.workbook.isEmpty() || ref.sheet.compare(oldName, Qt::CaseInsensitive) != 0)
+            return {};
+        if (newName.isEmpty())
+            return u"#REF!"_s;
+        return quote(newName) + areaEndpoint(columns, a, absoluteA) + u':' + areaEndpoint(columns, b, absoluteB);
+    });
+    const auto cells = rewriteReferences(areas, [&](ReferenceToken token, qsizetype, qsizetype) {
         if (!token.reference.qualified || !token.reference.workbook.isEmpty() || token.reference.sheet.compare(oldName, Qt::CaseInsensitive) != 0)
             return token.raw.toString();
         return newName.isEmpty() ? u"#REF!"_s : spelling(token.reference, quote(newName));
+    });
+    return rewriteFormulaNames(cells, [&](const FormulaNameReference &ref, QStringView) -> QString {
+        if (ref.sheet.isEmpty() || ref.sheet.compare(oldName, Qt::CaseInsensitive) != 0)
+            return {};
+        return newName.isEmpty() ? u"#REF!"_s : quote(newName) + ref.name;
     });
 }
 
 QString changeFormulaAxis(const QString &formula, const QString &formulaSheet,
                           const QString &changedSheet, bool rows, int index, int delta)
 {
+    const auto areas = rewriteWorkbookAreas(formula, [&](QStringView prefix, bool columns, int a, int b,
+                                                        bool absoluteA, bool absoluteB) -> QString {
+        if (columns == rows)
+            return {};
+        FormulaReference ref;
+        if (!prefix.isEmpty())
+            applyQualifier(ref, prefix.chopped(1).toString());
+        const auto &target = ref.qualified ? ref.sheet : formulaSheet;
+        if (!ref.workbook.isEmpty() || target.compare(changedSheet, Qt::CaseInsensitive) != 0)
+            return {};
+        const int low = qMin(a, b);
+        const int high = qMax(a, b);
+        const int limit = columns ? MaxColumns : MaxRows;
+        if (delta < 0 && low >= index && high < index - delta)
+            return u"#REF!"_s;
+        const auto endpoint = [&](int at, bool absolute) {
+            if (delta > 0 && at >= index)
+                at += delta;
+            else if (delta < 0 && at >= index - delta)
+                at += delta;
+            else if (delta < 0 && at >= index)
+                at = at == low ? index : index - 1;
+            if (at < 0 || at >= limit)
+                return u"#REF!"_s;
+            return areaEndpoint(columns, at, absolute);
+        };
+        const auto first = endpoint(a, absoluteA);
+        const auto last = endpoint(b, absoluteB);
+        return first == u"#REF!" || last == u"#REF!" ? u"#REF!"_s : prefix + first + u':' + last;
+    });
     // On deletion, shrink a range whose endpoint was deleted unless both endpoints were deleted.
     std::optional<ReferenceToken> firstEndpoint;
     qsizetype firstEnd = -1;
-    return rewriteReferences(formula, [&](ReferenceToken token, qsizetype begin, qsizetype end) {
-        const auto between = firstEnd < 0 ? QStringView{} : QStringView(formula).sliced(firstEnd, begin - firstEnd).trimmed();
+    return rewriteReferences(areas, [&](ReferenceToken token, qsizetype begin, qsizetype end) {
+        const auto between = firstEnd < 0 ? QStringView{} : QStringView(areas).sliced(firstEnd, begin - firstEnd).trimmed();
         const bool second = firstEndpoint && between == u":";
         const auto &reference = token.reference;
         const QString &target = reference.qualified ? reference.sheet
@@ -386,7 +555,7 @@ QString changeFormulaAxis(const QString &formula, const QString &formulaSheet,
                 if (second) {
                     other = firstEndpoint->reference;
                 } else {
-                    auto rest = QStringView(formula).sliced(end).trimmed();
+                    auto rest = QStringView(areas).sliced(end).trimmed();
                     if (rest.startsWith(u':')) {
                         rest = rest.sliced(1).trimmed();
                         other = parseReference(rest.left(referenceLength(rest.toString(), 0)));

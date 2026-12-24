@@ -81,7 +81,9 @@ void Ribbon::buildHome(QHBoxLayout *page)
     clipTools->setSpacing(1);
     clipboard->addLayout(clipTools);
     control(clipTools, uiText(u"剪切"), u"cut", [this] { m_editor.copy(true); }, Button::Text);
-    control(clipTools, uiText(u"复制"), u"copy", [this] { m_editor.copy(); }, Button::Text, false, false);
+    auto *copy = ribbon::menu(control(clipTools, uiText(u"复制"), u"copy",
+        [this] { m_editor.copy(); }, Button::Text, false, false), true);
+    copy->addAction(uiText(u"仅复制可见单元格"), &m_editor, &Editor::copyVisibleCells);
     m_painter = control(clipTools, uiText(u"格式刷"), u"formatPainter", [this] { m_editor.toggleFormatPainter(); }, Button::Text, true);
 
     auto *fonts = compactGroup(uiText(u"字体"));
@@ -304,6 +306,8 @@ void Ribbon::buildHome(QHBoxLayout *page)
     conditional->addSeparator();
     conditional->addAction(uiText(u"清除选区规则"), this, [this] { m_editor.clearConditions(false); });
     conditional->addAction(uiText(u"清除整张表的规则"), this, [this] { m_editor.clearConditions(true); });
+    conditional->addAction(uiText(u"新建规则…"), &m_editor, &SpreadsheetEditor::newCondition);
+    conditional->addAction(uiText(u"管理规则…"), &m_editor, &SpreadsheetEditor::manageConditions);
     auto *tables = styleMenu(uiText(u"套用表格格式"), u"tableFormat");
     for (const auto &[label, theme] : {std::pair{uiTextView(u"绿色条纹表格"), u"TableStyleMedium4"},
             {uiTextView(u"蓝色条纹表格"), u"TableStyleMedium2"}, {uiTextView(u"紫色条纹表格"), u"TableStyleMedium5"}}) {
@@ -367,6 +371,8 @@ void Ribbon::buildHome(QHBoxLayout *page)
     for (const auto &[label, mode] : {std::pair{uiTextView(u"向下填充"), Fill::Down}, {uiTextView(u"向右填充"), Fill::Right},
                                       {uiTextView(u"向上填充"), Fill::Up}, {uiTextView(u"向左填充"), Fill::Left}, {uiTextView(u"填充序列"), Fill::Series}})
         fill->addAction(QString(label), this, [this, mode] { m_editor.fill(mode); });
+    fill->addSeparator();
+    fill->addAction(uiText(u"批量输入…"), &m_editor, &Editor::inputSelectionDialog);
     auto *clear = ribbon::menu(control(quick, uiText(u"清除"), u"clear", {}, Button::Text));
     using Clear = Editor::ClearMode;
     for (const auto &[label, mode] : {std::pair{uiTextView(u"清除全部"), Clear::All}, {uiTextView(u"清除格式"), Clear::Formats},

@@ -16,6 +16,7 @@
 #include <QVBoxLayout>
 #include <algorithm>
 #include <utility>
+#include <tuple>
 
 using namespace Qt::StringLiterals;
 
@@ -174,42 +175,75 @@ void SpreadsheetEditor::traceFormula(bool dependents)
         matches = resolvedFormulaReferences(m_book, m_book.active, sheet().cell(origin).formula);
     }
 
+    std::sort(matches.begin(), matches.end(), [](const SheetReference &a, const SheetReference &b) {
+        return std::tuple(a.sheet, a.range.first.key(), a.range.last.key())
+            < std::tuple(b.sheet, b.range.first.key(), b.range.last.key());
+    });
+    matches.erase(std::unique(matches.begin(), matches.end()), matches.end());
     QList<Range> local;
     QList<FormulaLocation> otherSheets;
     for (const auto &match : matches) {
         if (match.sheet == m_book.active) {
-            if (local.size() < 256 && !local.contains(match.range))
+            if (local.size() < 256)
                 local.append(match.range);
         } else if (otherSheets.size() < 1000) {
             otherSheets.append({match.sheet, match.range, {}});
         }
     }
+    if (matches.size() > local.size() + otherSheets.size())
+        emit notice(uiText(u"已达到追踪结果的显示上限。"));
     m_view->setFormulaTrace(origin, std::move(local), dependents);
     if (!otherSheets.isEmpty()) {
         showFormulaLocations(dependents ? uiText(u"跨工作表的从属单元格") : uiText(u"跨工作表的引用单元格"), otherSheets);
     } else if (matches.isEmpty()) {
         emit notice(dependents ? uiText(u"没有其他公式直接引用此单元格。") : uiText(u"当前公式没有可追踪的单元格引用。"));
-    } else if (matches.size() > 256) {
-        emit notice(uiText(u"已显示最多 256 处直接引用。"));
     }
 }
 
 void SpreadsheetEditor::checkFormulaErrors()
 {
-    finishEditing();
+    if (!finishEditing(true))
+        return;
+    const auto cacheFallbacks = cachedFormulaCells(m_book);
     QList<FormulaLocation> errors;
-    for (auto it = sheet().cells().cbegin(); it != sheet().cells().cend() && errors.size() < 1000; ++it) {
-        if (it->formula.isEmpty())
-            continue;
-        const auto address = Address::fromKey(it.key());
-        const auto value = calculatedValue(it.value(), m_results, m_book.active, address);
-        if (value.type == Value::Error)
-            errors.append({m_book.active, {address, address}, u"%1　%2"_s.arg(value.text, it->entry().left(190))});
+    QList<FormulaLocation> cached;
+    constexpr int Limit = 1000;
+    for (int offset = 0; offset < m_book.sheets.size() && errors.size() < Limit; ++offset) {
+        const int index = (m_book.active + offset) % int(m_book.sheets.size());
+        const auto &cells = m_book.sheets.at(index).cells();
+        for (auto it = cells.cbegin(); it != cells.cend() && errors.size() < Limit; ++it) {
+            if (it->formula.isEmpty())
+                continue;
+            const auto address = Address::fromKey(it.key());
+            const auto value = calculatedValue(it.value(), m_results, index, address);
+            if (cacheFallbacks.at(index).contains(it.key())) {
+                if (cached.size() < Limit) {
+                    cached.append({index, {address, address},
+                                   u"%1 %2　%3"_s.arg(uiText(u"使用文件缓存，公式未能重算。"),
+                                                       value.display(), it->entry().left(190))});
+                }
+                continue;
+            }
+            if (value.type != Value::Error)
+                continue;
+            auto detail = u"%1　%2"_s.arg(value.text, it->entry().left(190));
+            if (value.text == u"#NAME?")
+                detail += u"　"_s + uiText(u"检查公式中的名称或函数。");
+            else if (value.text == u"#REF!")
+                detail += u"　"_s + uiText(u"检查名称或公式所引用的区域。");
+            else if (value.text == u"#CIRC!")
+                detail += u"　"_s + uiText(u"公式或定义名称包含循环引用。");
+            errors.append({index, {address, address}, std::move(detail)});
+        }
     }
-    if (errors.isEmpty()) {
-        emit notice(uiText(u"当前工作表没有公式错误。"));
+    if (errors.isEmpty() && cached.isEmpty()) {
+        emit notice(uiText(u"工作簿中没有发现公式错误。"));
         return;
     }
+    const auto total = errors.size() + cached.size();
+    errors.append(cached.sliced(0, qMin(qsizetype(Limit) - errors.size(), cached.size())));
+    if (total >= Limit)
+        emit notice(uiText(u"最多显示 1,000 项公式检查结果。"));
     showFormulaLocations(uiText(u"公式错误检查"), errors);
 }
 
@@ -225,7 +259,9 @@ void SpreadsheetEditor::showFormulaLocations(const QString &title, const QList<F
     for (const auto &entry : locations) {
         const auto label = entry.sheet == m_book.active ? entry.range.name()
             : u"%1!%2"_s.arg(m_book.sheets.at(entry.sheet).name, entry.range.name());
-        list->addItem(entry.detail.isEmpty() ? label : label + u"　"_s + entry.detail);
+        const auto text = entry.detail.isEmpty() ? label : label + u"　"_s + entry.detail;
+        auto *item = new QListWidgetItem(text, list);
+        item->setToolTip(m_book.isSheetVisible(entry.sheet) ? text : text + u"　"_s + uiText(u"目标工作表已隐藏。"));
     }
     layout->addWidget(list);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
@@ -242,7 +278,7 @@ void SpreadsheetEditor::showFormulaLocations(const QString &title, const QList<F
     });
     list->setCurrentRow(0);
     list->setFocus();
-    if (dialog.exec() == QDialog::Accepted) {
+    if (dialog.exec() == QDialog::Accepted && list->currentRow() >= 0 && jump->isEnabled()) {
         const auto &entry = locations.at(list->currentRow());
         switchSheet(entry.sheet);
         m_view->selectRange(entry.range);

@@ -1,4 +1,5 @@
 #include "formula/FormulaEngine.h"
+#include "io/WorkbookReadProgress.h"
 #include "formula/References.h"
 #include "model/NumberFormat.h"
 
@@ -8,6 +9,7 @@
 #include <cmath>
 #include <memory>
 #include <vector>
+#include <utility>
 
 using namespace Qt::StringLiterals;
 
@@ -15,16 +17,18 @@ namespace hump {
 namespace {
 
 struct FormulaFailure { QString code; bool unsupported = false; };
+struct CalculationCancelled {};
 struct Node;
 using Expr = std::unique_ptr<Node>;
 
 struct Node
 {
-    enum Kind { Literal, Reference, Range, Unary, Binary, Call };
+    enum Kind { Literal, Reference, Range, Name, Unary, Binary, Call };
     Kind kind;
     Value literal;
     FormulaReference first;
     FormulaReference last;
+    QString nameSheet;
     QString op;
     std::vector<Expr> args;
 };
@@ -165,7 +169,7 @@ private:
             }
             throw FormulaFailure{u"#VALUE!"_s};
         }
-        static const QRegularExpression errors(u"#(?:REF!|DIV/0!|VALUE!|N/A|NAME\\?|NUM!|NULL!|SPILL!|CALC!)"_s,
+        static const QRegularExpression errors(u"#(?:REF!|DIV/0!|VALUE!|N/A|NAME\\?|NUM!|NULL!|SPILL!|CALC!|CIRC!)"_s,
                                                QRegularExpression::CaseInsensitiveOption);
         const auto error = match(errors);
         if (error.hasMatch()) {
@@ -205,17 +209,19 @@ private:
             literal->literal = Value::numeric(number.capturedView().toDouble());
             return literal;
         }
-        static const QRegularExpression words(u"[\\p{L}_][\\p{L}\\p{N}_.]*"_s);
-        const auto word = match(words);
-        if (!word.hasMatch())
+        const auto word = formulaNameAt(m_text, m_pos);
+        if (!word)
             throw FormulaFailure{u"#VALUE!"_s, m_pos < m_text.size()};
-        m_pos = word.capturedEnd();
-        QString name = word.captured().toUpper();
-        if (!accept(u'(')) {
-            if (name != u"TRUE" && name != u"FALSE")
-                throw FormulaFailure{u"#NAME?"_s, true};
-            literal->literal = Value::boolean(name == u"TRUE");
-            return literal;
+        m_pos += word->length;
+        QString name = word->name.toUpper();
+        if (!word->sheet.isEmpty() || !accept(u'(')) {
+            if (word->sheet.isEmpty() && (name == u"TRUE" || name == u"FALSE")) {
+                literal->literal = Value::boolean(name == u"TRUE");
+                return literal;
+            }
+            auto node = expression(Node::Name, std::move(name));
+            node->nameSheet = word->sheet;
+            return node;
         }
         while (name.startsWith(u"_XLFN.") || name.startsWith(u"_XLWS."))
             name.remove(0, 6);
@@ -313,38 +319,94 @@ QRegularExpression lookupPattern(const QString &text)
 class Evaluator
 {
 public:
-    explicit Evaluator(const Workbook &book) : m_book(book), m_results(book.sheets.size()), m_visiting(book.sheets.size()) {}
+    explicit Evaluator(const Workbook &book, bool reliableOnly = false, const FormulaResults *cached = nullptr,
+                       QList<QSet<CellKey>> *cacheFallbacks = nullptr)
+        : m_book(book), m_cached(cached), m_cacheFallbacks(cacheFallbacks),
+          m_results(book.sheets.size()), m_visiting(book.sheets.size()),
+          m_unreliable(reliableOnly ? book.sheets.size() : 0) {}
 
-    FormulaResults run(int sheet = -1)
+    FormulaResults run(int sheet = -1, std::stop_token stop = {}, WorkbookReadProgress *progress = nullptr)
     {
+        m_stop = stop;
         const int first = sheet < 0 ? 0 : sheet;
         const int end = sheet < 0 ? int(m_book.sheets.size()) : sheet + 1;
-        for (int index = first; index < end; ++index) {
-            const auto &cells = m_book.sheets.at(index).cells();
-            for (auto it = cells.cbegin(); it != cells.cend(); ++it) {
-                if (!it.value().formula.isEmpty()) {
-                    m_steps = 0;
-                    value(index, Address::fromKey(it.key()), it.value());
+        qint64 total = 0;
+        if (progress) {
+            progress->begin(WorkbookReadStage::CalculateFormulas);
+            for (int index = first; index < end; ++index)
+                total += m_book.sheets.at(index).cells().size();
+        }
+        qint64 scanned = 0;
+        try {
+            for (int index = first; index < end; ++index) {
+                const auto &cells = m_book.sheets.at(index).cells();
+                for (auto it = cells.cbegin(); it != cells.cend(); ++it) {
+                    if (stop.stop_requested())
+                        return {};
+                    if (progress && (++scanned % 1024 == 0))
+                        progress->report(scanned, total);
+                    if (!it.value().formula.isEmpty()) {
+                        m_steps = 0;
+                        value(index, Address::fromKey(it.key()), it.value());
+                    }
                 }
             }
+        } catch (const CalculationCancelled &) {
+            return {};
+        }
+        for (int index = 0; index < m_unreliable.size(); ++index) {
+            for (const auto address : std::as_const(m_unreliable).at(index))
+                m_results[index].remove(address);
         }
         return std::move(m_results);
     }
 
+    Value expression(int sheet, const QString &formula)
+    {
+        try {
+            auto expression = formula.trimmed();
+            if (expression.startsWith(u'='))
+                expression.remove(0, 1);
+            return evaluate(sheet, *Parser(expandWorkbookAreas(expression)).parse());
+        } catch (const FormulaFailure &failure) {
+            return Value::error(failure.code);
+        }
+    }
+
 private:
+    bool stepLimitReached()
+    {
+        ++m_steps;
+        if ((m_steps & 1023) == 0 && m_stop.stop_requested())
+            throw CalculationCancelled{};
+        return m_steps > 2'000'000;
+    }
+
     Value value(int sheet, Address address, const Cell &cell)
     {
         if (cell.formula.isEmpty())
             return cell.value;
+        if (m_cached && sheet < m_cached->size()) {
+            const auto &known = m_cached->at(sheet);
+            const auto hit = known.constFind(address.key());
+            if (hit != known.cend())
+                return hit.value();
+        }
         auto &results = m_results[sheet];
         const auto cached = results.constFind(address.key());
-        if (cached != results.cend())
+        if (cached != results.cend()) {
+            if (!m_unreliable.isEmpty())
+                m_dependsOnUnreliable |= m_unreliable.at(sheet).contains(address.key());
             return cached.value();
+        }
         auto &visiting = m_visiting[sheet];
-        if (visiting.contains(address.key()))
-            return Value::error(u"#CIRC!"_s);
-        if (m_depth >= 256)
-            return Value::error(u"#NUM!"_s);
+        if (visiting.contains(address.key()) || m_depth >= 256) {
+            m_dependsOnUnreliable = true;
+            return Value::error(visiting.contains(address.key()) ? u"#CIRC!"_s : u"#NUM!"_s);
+        }
+        const bool parentUnreliable = std::exchange(m_dependsOnUnreliable, false);
+        auto callerNames = std::exchange(m_visitingNames, {});
+        const auto restoreNames = qScopeGuard([&] { m_visitingNames = std::move(callerNames); });
         ++m_depth;
         visiting.insert(address.key());
         const auto release = qScopeGuard([&] { visiting.remove(address.key()); --m_depth; });
@@ -355,9 +417,15 @@ private:
             if (result.type == Value::Blank)
                 result = Value::numeric(0);
         } catch (const FormulaFailure &failure) {
-            result = failure.unsupported && cell.savedResult.type != Value::Blank
-                ? cell.savedResult : Value::error(failure.code);
+            m_dependsOnUnreliable |= failure.unsupported;
+            const bool useCache = failure.unsupported && cell.savedResult.type != Value::Blank;
+            if (useCache && m_cacheFallbacks)
+                (*m_cacheFallbacks)[sheet].insert(address.key());
+            result = useCache ? cell.savedResult : Value::error(failure.code);
         }
+        if (m_dependsOnUnreliable && !m_unreliable.isEmpty())
+            m_unreliable[sheet].insert(address.key());
+        m_dependsOnUnreliable |= parentUnreliable;
         results.insert(address.key(), result);
         return result;
     }
@@ -401,8 +469,37 @@ private:
         return {};
     }
 
-    std::pair<ReferenceSheet, Range> referenceRange(int sheet, const Node &node) const
+    template<typename Use>
+    decltype(auto) withName(int sheet, const Node &node, Use use)
     {
+        if (!node.nameSheet.isEmpty() && m_book.sheetIndex(node.nameSheet) < 0)
+            throw FormulaFailure{u"#REF!"_s};
+        const int index = m_book.resolveDefinedName(node.op, sheet, node.nameSheet);
+        if (index < 0)
+            throw FormulaFailure{u"#NAME?"_s};
+        if (m_visitingNames.contains(index) || m_visitingNames.size() >= 128)
+            throw FormulaFailure{u"#CIRC!"_s};
+        m_visitingNames.insert(index);
+        const auto release = qScopeGuard([&] { m_visitingNames.remove(index); });
+        const auto &entry = m_book.definedNames.at(index);
+        const auto source = expandWorkbookAreas(entry.formula);
+        const auto formula = Parser(source).parse();
+        const int context = entry.scope.isEmpty() ? sheet : m_book.sheetIndex(entry.scope);
+        return use(context, *formula);
+    }
+
+    std::pair<ReferenceSheet, Range> referenceRange(int sheet, const Node &node)
+    {
+        if (node.kind == Node::Name) {
+            return withName(sheet, node, [&](int context, const Node &target) {
+                return referenceRange(context, target);
+            });
+        }
+        if (node.kind != Node::Range && node.kind != Node::Reference) {
+            if (node.kind == Node::Literal)
+                throwIfError(node.literal);
+            throw FormulaFailure{u"#VALUE!"_s, true};
+        }
         const auto target = referenceSheet(sheet, node.first);
         const auto a = node.first.address;
         if (node.kind == Node::Reference)
@@ -416,10 +513,14 @@ private:
 
     Value evaluate(int sheet, const Node &node)
     {
-        if (++m_steps > 2'000'000)
+        if (stepLimitReached())
             throw FormulaFailure{u"#NUM!"_s};
         switch (node.kind) {
         case Node::Literal: return node.literal;
+        case Node::Name:
+            return withName(sheet, node, [&](int context, const Node &target) {
+                return evaluate(context, target);
+            });
         case Node::Reference:
         case Node::Range: {
             return referenceValue(referenceSheet(sheet, node.first), node.first.address);
@@ -465,8 +566,14 @@ private:
     }
 
     template<typename Fn>
-    void collect(int sheet, const Node &node, Fn visit)
+    void collect(int sheet, const Node &node, const Fn &visit)
     {
+        if (node.kind == Node::Name) {
+            withName(sheet, node, [&](int context, const Node &target) {
+                collect(context, target, visit);
+            });
+            return;
+        }
         if (node.kind != Node::Range) {
             visit(evaluate(sheet, node), node.kind == Node::Reference);
             return;
@@ -475,7 +582,7 @@ private:
         if (target.external) {
             qint64 cached = 0;
             forEachCell(target.external->cells, bounds, [&](Address, const Value &item) {
-                if (++m_steps > 2'000'000)
+                if (stepLimitReached())
                     throw FormulaFailure{u"#NUM!"_s};
                 ++cached;
                 visit(item, true);
@@ -485,7 +592,7 @@ private:
             return;
         }
         forEachCell(m_book.sheets.at(target.local), bounds, [&](Address address, const Cell &cell) {
-            if (++m_steps > 2'000'000)
+            if (stepLimitReached())
                 throw FormulaFailure{u"#NUM!"_s};
             visit(value(target.local, address, cell), true);
         });
@@ -599,14 +706,12 @@ private:
         const bool index = node.op == u"INDEX";
         const bool verticalLookup = node.op == u"VLOOKUP";
         const auto &source = *node.args[index ? 0 : 1];
-        if (source.kind != Node::Range && source.kind != Node::Reference)
-            throw FormulaFailure{u"#VALUE!"_s, true};
         const auto [target, range] = referenceRange(sheet, source);
         const int rows = range.last.row - range.first.row + 1;
         const int columns = range.last.column - range.first.column + 1;
         const auto at = [&](int row, int column) {
             const Address cell{range.first.row + row, range.first.column + column};
-            if (++m_steps > 2'000'000)
+            if (stepLimitReached())
                 throw FormulaFailure{u"#NUM!"_s};
             return referenceValue(target, cell);
         };
@@ -767,17 +872,56 @@ private:
     }
 
     const Workbook &m_book;
+    const FormulaResults *m_cached;
+    QList<QSet<CellKey>> *m_cacheFallbacks;
     FormulaResults m_results;
     QList<QSet<CellKey>> m_visiting;
+    QSet<int> m_visitingNames;
+    QList<QSet<CellKey>> m_unreliable;
+    bool m_dependsOnUnreliable = false;
     int m_depth = 0;
     int m_steps = 0;
+    std::stop_token m_stop;
 };
 
 }
 
-FormulaResults calculate(const Workbook &book)
+FormulaResults calculate(const Workbook &book, std::stop_token stop, WorkbookReadProgress *progress)
 {
-    return Evaluator(book).run();
+    return Evaluator(book).run(-1, stop, progress);
+}
+
+Value calculateExpression(const Workbook &book, int sheet, const QString &formula, const FormulaResults *cached)
+{
+    return Evaluator(book, false, cached).expression(sheet, formula);
+}
+
+bool canParseFormula(QStringView formula)
+{
+    try {
+        Parser(expandWorkbookAreas(formula.toString())).parse();
+        return true;
+    } catch (const FormulaFailure &) {
+        return false;
+    }
+}
+
+FormulaResults calculateReliable(const Workbook &book)
+{
+    return Evaluator(book, true).run();
+}
+
+QList<QSet<CellKey>> cachedFormulaCells(const Workbook &book)
+{
+    QList<QSet<CellKey>> fallback(book.sheets.size());
+    if (std::ranges::any_of(book.sheets, [](const Sheet &sheet) {
+        return std::ranges::any_of(sheet.cells(), [](const Cell &cell) {
+            return !cell.formula.isEmpty() && cell.savedResult.type != Value::Blank;
+        });
+    })) {
+        Evaluator(book, false, nullptr, &fallback).run();
+    }
+    return fallback;
 }
 
 FormulaResults calculateSheet(const Workbook &book, int sheet, const FormulaResults &previous)

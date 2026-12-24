@@ -6,6 +6,7 @@
 #include <QPoint>
 #include <QSize>
 #include <array>
+#include <optional>
 
 namespace hump {
 
@@ -23,6 +24,30 @@ struct ChartReference
     bool operator==(const ChartReference &) const = default;
 };
 
+struct ChartAxis
+{
+    QString title;
+    std::optional<double> minimum;
+    std::optional<double> maximum;
+    bool visible = true;
+    bool reversed = false;
+    bool gridLines = false;
+    bool operator==(const ChartAxis &) const = default;
+};
+
+enum class ChartLabelPosition { Automatic, Center, InsideBase, InsideEnd, OutsideEnd, Above, Below, Left, Right, BestFit };
+
+struct ChartLabels
+{
+    bool value = false;
+    bool category = false;
+    bool series = false;
+    bool percent = false;
+    ChartLabelPosition position = ChartLabelPosition::Automatic;
+    bool any() const { return value || category || series || percent; }
+    bool operator==(const ChartLabels &) const = default;
+};
+
 struct ChartBinding
 {
     ChartReference title;
@@ -31,6 +56,9 @@ struct ChartBinding
     QString name;
     QList<Value> categoryCache;
     QList<Value> valueCache;
+    std::optional<ChartLabels> labels;
+    bool line = false;
+    bool secondary = false;
     bool operator==(const ChartBinding &) const = default;
 };
 
@@ -47,6 +75,10 @@ struct SheetChart
     QPoint offset;
     QSize size{440, 270};
     QList<ChartBinding> bindings;
+    ChartAxis categoryAxis;
+    ChartAxis valueAxis{{}, {}, {}, true, false, true};
+    ChartAxis secondaryAxis;
+    ChartLabels labels;
     bool operator==(const SheetChart &) const = default;
 };
 

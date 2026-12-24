@@ -4,6 +4,7 @@
 #include "model/ChartData.h"
 
 #include <QAbstractTableModel>
+#include <functional>
 
 namespace hump {
 
@@ -12,7 +13,9 @@ class SheetModel final : public QAbstractTableModel
     Q_OBJECT
 
 public:
-    SheetModel(const Workbook &book, const FormulaResults &results, QObject *parent);
+    enum { SelectionInputRole = Qt::UserRole + 1 };
+    using EditCell = std::function<bool(Address, const QString &, bool toSelection)>;
+    SheetModel(const Workbook &book, const FormulaResults &results, QObject *parent, EditCell editCell = {});
     int rowCount(const QModelIndex &parent = {}) const override;
     int columnCount(const QModelIndex &parent = {}) const override;
     QVariant data(const QModelIndex &index, int role) const override;
@@ -28,13 +31,12 @@ public:
     bool hasNote(Address address) const;
     const ChartData &chartData(int index) const;
 
-signals:
-    void textEdited(hump::Address address, const QString &text);
-
 private:
     const Workbook &m_book;
     const FormulaResults &m_results;
-    QHash<CellKey, ConditionalStyle> m_conditionalStyles;
+    EditCell m_editCell;
+    QList<ConditionalFormatStats> m_conditionalStats;
+    mutable QHash<CellKey, ConditionalStyle> m_conditionalStyles;
     QList<ChartData> m_chartData;
 };
 

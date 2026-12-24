@@ -22,16 +22,27 @@ struct Scale
     double high;
     double factor;
 
-    qreal fraction(double value) const { return (value / factor - low) / (high - low); }
-    QString label(qreal fraction) const { return QString::number((low + (high - low) * fraction) * factor, 'g', 4); }
+    bool reversed;
+    qreal fraction(double value) const
+    {
+        const auto ratio = (value / factor - low) / (high - low);
+        return reversed ? 1 - ratio : ratio;
+    }
+    QString label(qreal fraction) const
+    {
+        return QString::number((low + (high - low) * (reversed ? 1 - fraction : fraction)) * factor, 'g', 5);
+    }
 };
 
-Scale scaleFor(const ChartData &data, bool categories, bool zero)
+Scale scaleFor(const ChartData &data, bool categories, bool zero, const ChartAxis &axis,
+               std::optional<bool> secondary = {})
 {
     double low = 0;
     double high = 0;
     bool first = !zero;
     for (const auto &series : data) {
+        if (secondary && series.binding.secondary != *secondary)
+            continue;
         for (const auto &point : categories ? series.categories : series.values) {
             if (point.type != Value::Number)
                 continue;
@@ -40,15 +51,62 @@ Scale scaleFor(const ChartData &data, bool categories, bool zero)
             first = false;
         }
     }
-    const auto factor = qMax(std::abs(low), std::abs(high));
-    if (factor == 0)
-        return {0, 1, 1};
-    return low == high ? Scale{low / factor - 0.5, high / factor + 0.5, factor} : Scale{low / factor, high / factor, factor};
+    low = axis.minimum.value_or(low);
+    high = axis.maximum.value_or(high);
+    const auto factor = qMax(1.0, qMax(std::abs(low), std::abs(high)));
+    low /= factor;
+    high /= factor;
+    if (high <= low) {
+        if (!axis.maximum)
+            high = low + .5;
+        if (!axis.minimum)
+            low = high - .5;
+    }
+    return {low, high, factor, axis.reversed};
 }
 
 void label(QPainter &painter, const QRectF &area, Qt::Alignment align, const QString &text)
 {
     painter.drawText(area, int(align), painter.fontMetrics().elidedText(text, Qt::ElideRight, int(area.width())));
+}
+
+void pointLabel(QPainter &painter, QPointF at, const QString &text)
+{
+    if (text.isEmpty())
+        return;
+    painter.save();
+    const int width = qMin(156, painter.fontMetrics().horizontalAdvance(text) + 6);
+    const QRectF box(at.x() - width / 2.0, at.y() - 14, width, 14);
+    painter.fillRect(box, QColor(255, 255, 255, 225));
+    painter.setPen(Ink);
+    label(painter, box.adjusted(2, 0, -2, 0), Qt::AlignCenter, text);
+    painter.restore();
+}
+
+QPointF labelAnchor(QPainter &painter, QPointF point, QPointF base, ChartLabelPosition position,
+                    const QString &text, bool horizontal)
+{
+    using Position = ChartLabelPosition;
+    const qreal width = qMin(156, painter.fontMetrics().horizontalAdvance(text) + 6);
+    switch (position) {
+    case Position::Automatic:
+    case Position::Above: return point;
+    case Position::Below: return point + QPointF(0, 17);
+    case Position::Left: return point + QPointF(-width / 2 - 4, 7);
+    case Position::Right: return point + QPointF(width / 2 + 4, 7);
+    case Position::BestFit:
+    case Position::Center: return (point + base) / 2 + QPointF(0, 7);
+    case Position::InsideBase:
+    case Position::InsideEnd:
+    case Position::OutsideEnd: {
+        const auto direction = horizontal ? QPointF(point.x() < base.x() ? -width / 2 - 3 : width / 2 + 3, 0)
+                                          : QPointF(0, point.y() < base.y() ? -9 : 9);
+        const auto center = position == Position::InsideBase ? base + direction
+            : position == Position::InsideEnd ? point - direction : point + direction;
+        return center + QPointF(0, 7);
+    }
+    }
+    return point;
 }
 
 int largestSeries(const ChartData &data)
@@ -80,7 +138,7 @@ void paintLegend(QPainter &painter, const QRectF &area, const QStringList &names
     }
 }
 
-void paintCircular(QPainter &painter, QRectF content, const ChartSeriesData &series, bool doughnut)
+void paintCircular(QPainter &painter, QRectF content, const ChartSeriesData &series, const SheetChart &chart)
 {
     const auto diameter = qMin(content.width(), content.height()) * 0.94;
     const QRectF circle(content.center() - QPointF(diameter / 2, diameter / 2), QSizeF(diameter, diameter));
@@ -90,6 +148,8 @@ void paintCircular(QPainter &painter, QRectF content, const ChartSeriesData &ser
     double total = 0;
     for (const auto &point : series.values)
         total += point.number / largest;
+    QList<std::pair<QPointF, QString>> labels;
+    const auto settings = chartLabels(chart, series.binding);
     int previous = 0;
     double accumulated = 0;
     for (int i = 0; i < series.values.size(); ++i) {
@@ -101,19 +161,31 @@ void paintCircular(QPainter &painter, QRectF content, const ChartSeriesData &ser
         painter.setPen(QPen(Qt::white, 1));
         painter.setBrush(chartColor(i));
         painter.drawPie(circle, 1440 - previous, previous - end);
+        if (settings.any() && (end - previous >= 70 || series.values.size() < 10)) {
+            const auto angle = (previous + end) / 11520.0 * 2 * std::numbers::pi - std::numbers::pi / 2;
+            const auto point = QPointF(std::cos(angle), std::sin(angle));
+            const auto at = circle.center() + point * (diameter * .34);
+            const auto text = chartPointLabel(series, i, settings, value / largest / total);
+            using Position = ChartLabelPosition;
+            const auto placed = settings.position == Position::OutsideEnd ? circle.center() + point * (diameter * .48)
+                : labelAnchor(painter, at, at, settings.position, text, false);
+            labels.append({placed, text});
+        }
         previous = end;
     }
-    if (doughnut) {
+    if (chart.kind == ChartKind::Doughnut) {
         painter.setPen(Qt::NoPen);
         painter.setBrush(Qt::white);
         painter.drawEllipse(circle.center(), diameter * .26, diameter * .26);
     }
+    for (const auto &[at, text] : labels)
+        pointLabel(painter, at, text);
 }
 
-void paintRadar(QPainter &painter, const QRectF &content, const ChartData &data)
+void paintRadar(QPainter &painter, const QRectF &content, const ChartData &data, const SheetChart &chart)
 {
     const int points = largestSeries(data);
-    const auto values = scaleFor(data, false, true);
+    const auto values = scaleFor(data, false, true, {});
     const auto radius = qMax(0.0, qMin(content.width(), content.height()) / 2 - 27);
     const auto center = content.center();
     const auto locate = [&](int index, qreal extent) {
@@ -136,7 +208,9 @@ void paintRadar(QPainter &painter, const QRectF &content, const ChartData &data)
         const auto at = locate(i, 1.12);
         label(painter, QRectF(at - QPointF(37, 8), QSizeF(74, 16)), Qt::AlignCenter, longestLabels(data).value(i));
     }
+    QList<std::pair<QPointF, QString>> labels;
     for (int index = 0; index < data.size(); ++index) {
+        const auto settings = chartLabels(chart, data.at(index).binding);
         QPainterPath path;
         bool active = false;
         int count = 0;
@@ -156,6 +230,10 @@ void paintRadar(QPainter &painter, const QRectF &content, const ChartData &data)
             painter.setPen(Qt::NoPen);
             painter.setBrush(chartColor(index));
             painter.drawEllipse(at, 2.4, 2.4);
+            if (settings.any() && i % qMax(1, points / 24) == 0) {
+                const auto text = chartPointLabel(data.at(index), i, settings);
+                labels.append({labelAnchor(painter, at, at, settings.position, text, false), text});
+            }
         }
         if (count == points)
             path.closeSubpath();
@@ -163,56 +241,109 @@ void paintRadar(QPainter &painter, const QRectF &content, const ChartData &data)
         painter.setBrush(Qt::NoBrush);
         painter.drawPath(path);
     }
+    for (const auto &[at, text] : labels)
+        pointLabel(painter, at, text);
 }
 
-void paintCartesian(QPainter &painter, const QRectF &content, ChartKind kind, const ChartData &data)
+void paintCartesian(QPainter &painter, const QRectF &content, const SheetChart &chart, const ChartData &data)
 {
+    const auto kind = chart.kind;
     const bool horizontal = kind == ChartKind::Bar;
     const bool scatter = kind == ChartKind::Scatter;
     const bool bars = horizontal || kind == ChartKind::Column;
-    const auto plot = content.adjusted(horizontal ? 93 : 54, 6, -19, -30);
+    const auto &category = chart.categoryAxis;
+    const auto &value = chart.valueAxis;
+    const auto &secondary = chart.secondaryAxis;
+    const bool hasSecondary = kind == ChartKind::Column && std::ranges::any_of(data, [](const auto &series) {
+        return series.binding.line && series.binding.secondary;
+    });
+    const auto &bottomAxis = horizontal ? value : category;
+    const auto &leftAxis = horizontal ? category : value;
+    const bool bottomTitle = bottomAxis.visible && !bottomAxis.title.isEmpty();
+    const bool leftTitle = leftAxis.visible && !leftAxis.title.isEmpty();
+    const bool rightTitle = hasSecondary && secondary.visible && !secondary.title.isEmpty();
+    const auto plot = content.adjusted((leftAxis.visible ? (horizontal ? 93 : 54) : 12) + (leftTitle ? 17 : 0),
+                                      6, -(hasSecondary && secondary.visible ? 56 : 19) - (rightTitle ? 17 : 0),
+                                      -(bottomAxis.visible ? 25 : 8) - (bottomTitle ? 18 : 0));
     if (plot.width() <= 0 || plot.height() <= 0)
         return;
-    const auto scale = scaleFor(data, false, !scatter);
-    const auto xScale = scaleFor(data, true, false);
+    const auto scale = scaleFor(data, false, !scatter && bars, value, false);
+    const auto xScale = scaleFor(data, true, false, category);
+    const auto otherScale = scaleFor(data, false, false, secondary, true);
     const int points = largestSeries(data);
     const auto slot = (horizontal ? plot.height() : plot.width()) / points;
-    const auto baseline = horizontal ? plot.left() + scale.fraction(0) * plot.width() : plot.bottom() - scale.fraction(0) * plot.height();
+    const auto baselineFraction = qBound(0.0, scale.fraction(0), 1.0);
+    const auto baseline = horizontal ? plot.left() + baselineFraction * plot.width() : plot.bottom() - baselineFraction * plot.height();
+    const auto categoryAt = [&](int index) {
+        return (category.reversed ? (points - index - .5) : (index + .5)) * slot;
+    };
     for (int tick = 0; tick <= 4; ++tick) {
         const auto fraction = tick / 4.0;
         const auto x = plot.left() + fraction * plot.width();
         const auto y = plot.bottom() - fraction * plot.height();
         painter.setPen(Grid);
-        if (horizontal || scatter)
+        if ((horizontal && value.gridLines) || (scatter && category.gridLines))
             painter.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()));
-        if (!horizontal)
+        if (!horizontal && value.gridLines)
             painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y));
+        if (hasSecondary && secondary.gridLines) {
+            painter.setPen(QPen(Grid.darker(110), 1, Qt::DashLine));
+            painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y));
+        }
         painter.setPen(Muted);
-        if (horizontal || scatter)
+        if (bottomAxis.visible && (horizontal || scatter))
             label(painter, QRectF(x - 28, plot.bottom() + 3, 56, 18), Qt::AlignCenter, (horizontal ? scale : xScale).label(fraction));
-        if (!horizontal)
-            label(painter, QRectF(content.left() + 2, y - 9, plot.left() - content.left() - 8, 18),
-                Qt::AlignVCenter | Qt::AlignRight, scale.label(fraction));
+        if (leftAxis.visible && !horizontal)
+            label(painter, QRectF(content.left() + (leftTitle ? 18 : 2), y - 9, leftTitle ? 30 : 46, 18),
+                  Qt::AlignVCenter | Qt::AlignRight, scale.label(fraction));
+        if (hasSecondary && secondary.visible)
+            label(painter, QRectF(plot.right() + 5, y - 9, 49, 18), Qt::AlignVCenter, otherScale.label(fraction));
     }
     if (!scatter) {
         const auto &labels = longestLabels(data);
         const int maximum = horizontal ? qMax(1, int(plot.height() / 19)) : qMax(1, int(plot.width() / 52));
         const int step = qMax(1, (points + maximum - 1) / maximum);
-        painter.setPen(Muted);
         for (int i = 0; i < points; i += step) {
+            const auto at = categoryAt(i);
+            painter.setPen(Grid);
+            if (horizontal && category.gridLines)
+                painter.drawLine(QPointF(plot.left(), plot.top() + at), QPointF(plot.right(), plot.top() + at));
+            else if (!horizontal && category.gridLines)
+                painter.drawLine(QPointF(plot.left() + at, plot.top()), QPointF(plot.left() + at, plot.bottom()));
+            if (!category.visible)
+                continue;
+            painter.setPen(Muted);
             if (horizontal) {
-                label(painter, QRectF(content.left() + 3, plot.top() + (i + .5) * slot - 8, plot.left() - content.left() - 10, 16),
-                    Qt::AlignVCenter | Qt::AlignRight, labels.value(i));
+                label(painter, QRectF(content.left() + (leftTitle ? 20 : 3), plot.top() + at - 8, 81, 16),
+                      Qt::AlignVCenter | Qt::AlignRight, labels.value(i));
             } else {
                 const auto width = qMin(slot * step, 112.0);
-                label(painter, QRectF(plot.left() + (i + .5) * slot - width / 2, plot.bottom() + 3, width, 18),
-                    Qt::AlignCenter, labels.value(i));
+                label(painter, QRectF(plot.left() + at - width / 2, plot.bottom() + 3, width, 18), Qt::AlignCenter, labels.value(i));
             }
         }
     }
+    painter.setPen(Ink);
+    if (bottomTitle)
+        label(painter, QRectF(plot.left(), content.bottom() - 16, plot.width(), 16), Qt::AlignCenter, bottomAxis.title);
+    const auto verticalTitle = [&](qreal x, const QString &title, int rotation) {
+        painter.save();
+        painter.translate(x, plot.center().y());
+        painter.rotate(rotation);
+        label(painter, QRectF(-plot.height() / 2, -8, plot.height(), 16), Qt::AlignCenter, title);
+        painter.restore();
+    };
+    if (leftTitle)
+        verticalTitle(content.left() + 7, leftAxis.title, -90);
+    if (rightTitle)
+        verticalTitle(content.right() - 7, secondary.title, 90);
+    QList<std::pair<QPointF, QString>> pointLabels;
+    const auto barCount = std::ranges::count_if(data, [kind](const auto &series) {
+        return kind != ChartKind::Column || !series.binding.line;
+    });
+    int barIndex = 0;
     painter.save();
     painter.setClipRect(plot.adjusted(-1, -1, 1, 1), Qt::IntersectClip);
-    if (!scatter) {
+    if (!scatter && category.visible) {
         painter.setPen(QPen(Muted, 1));
         painter.drawLine(horizontal ? QLineF(baseline, plot.top(), baseline, plot.bottom())
                                     : QLineF(plot.left(), baseline, plot.right(), baseline));
@@ -220,6 +351,11 @@ void paintCartesian(QPainter &painter, const QRectF &content, ChartKind kind, co
     for (int index = 0; index < data.size(); ++index) {
         const auto &series = data.at(index);
         const auto color = chartColor(index);
+        const auto settings = chartLabels(chart, series.binding);
+        const bool alternate = kind == ChartKind::Column && series.binding.line;
+        const bool isBar = bars && !alternate;
+        const auto &seriesScale = alternate && series.binding.secondary ? otherScale : scale;
+        const int offset = isBar ? barIndex++ : 0;
         painter.setPen(QPen(color, 1.7));
         painter.setBrush(color);
         QPolygonF segment;
@@ -247,30 +383,40 @@ void paintCartesian(QPainter &painter, const QRectF &content, ChartKind kind, co
                 finishSegment();
                 continue;
             }
-            const auto fraction = scale.fraction(value.number);
-            if (bars) {
-                const auto width = slot * .72 / data.size();
-                const auto leading = (point + .14) * slot + width * index;
-                const auto area = horizontal ? QRectF(QPointF(baseline, plot.top() + leading),
-                    QPointF(plot.left() + fraction * plot.width(), plot.top() + leading + width))
-                    : QRectF(QPointF(plot.left() + leading, baseline), QPointF(plot.left() + leading + width, plot.bottom() - fraction * plot.height()));
+            const auto fraction = seriesScale.fraction(value.number);
+            const auto lateral = categoryAt(point);
+            QPointF at;
+            if (isBar) {
+                const auto width = slot * .72 / barCount;
+                const auto leading = lateral - slot * .36 + width * offset;
+                at = horizontal ? QPointF(plot.left() + fraction * plot.width(), plot.top() + leading + width / 2)
+                                : QPointF(plot.left() + leading + width / 2, plot.bottom() - fraction * plot.height());
+                const auto area = horizontal ? QRectF(QPointF(baseline, at.y() - width / 2), QPointF(at.x(), at.y() + width / 2))
+                                            : QRectF(QPointF(at.x() - width / 2, baseline), QPointF(at.x() + width / 2, at.y()));
                 painter.fillRect(area.normalized(), color);
             } else if (scatter) {
-                const auto category = series.categories.value(point);
-                if (category.type == Value::Number) {
-                    const QPointF at(plot.left() + plot.width() * xScale.fraction(category.number), plot.bottom() - fraction * plot.height());
-                    painter.drawEllipse(at, 2.8, 2.8);
-                }
+                const auto x = series.categories.value(point);
+                if (x.type != Value::Number)
+                    continue;
+                at = QPointF(plot.left() + plot.width() * xScale.fraction(x.number), plot.bottom() - fraction * plot.height());
+                painter.drawEllipse(at, 2.8, 2.8);
             } else {
-                const QPointF at(plot.left() + (point + .5) * slot, plot.bottom() - fraction * plot.height());
+                at = QPointF(plot.left() + lateral, plot.bottom() - fraction * plot.height());
                 segment.append(at);
                 if (points <= 70)
                     painter.drawEllipse(at, 1.9, 1.9);
+            }
+            if (settings.any() && plot.adjusted(-1, -1, 1, 1).contains(at) && point % qMax(1, points / 40) == 0) {
+                const auto text = chartPointLabel(series, point, settings);
+                const auto base = !isBar ? at : horizontal ? QPointF(baseline, at.y()) : QPointF(at.x(), baseline);
+                pointLabels.append({labelAnchor(painter, at, base, settings.position, text, horizontal), text});
             }
         }
         finishSegment();
     }
     painter.restore();
+    for (const auto &[at, text] : pointLabels)
+        pointLabel(painter, at, text);
 }
 
 }
@@ -319,11 +465,11 @@ void paintChart(QPainter &painter, const QRectF &bounds, const SheetChart &chart
             content.adjust(0, 23, 0, 0);
         }
         if (circularChart(chart.kind))
-            paintCircular(painter, content, data.first(), chart.kind == ChartKind::Doughnut);
+            paintCircular(painter, content, data.first(), chart);
         else if (chart.kind == ChartKind::Radar)
-            paintRadar(painter, content, data);
+            paintRadar(painter, content, data, chart);
         else
-            paintCartesian(painter, content, chart.kind, data);
+            paintCartesian(painter, content, chart, data);
     }
     painter.restore();
 }

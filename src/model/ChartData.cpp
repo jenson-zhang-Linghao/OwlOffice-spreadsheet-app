@@ -1,6 +1,7 @@
 #include "model/ChartData.h"
 #include "ui/UiLanguage.h"
 #include "model/NumberFormat.h"
+#include "formula/References.h"
 
 #include <QRegularExpression>
 #include <algorithm>
@@ -79,6 +80,48 @@ QColor chartColor(int index)
     return colors[index % std::size(colors)];
 }
 
+QList<ChartBinding> chartBindings(const SheetChart &chart)
+{
+    return chart.bindings.isEmpty() ? rectangularBindings(chart) : chart.bindings;
+}
+
+ChartReference parseChartReference(QString text)
+{
+    text = text.trimmed();
+    if (text.startsWith(u'='))
+        text = text.sliced(1).trimmed();
+    const auto span = referenceAt(text, 0);
+    if (!span || span->start != 0 || span->end != text.size() || !span->first.workbook.isEmpty())
+        return {};
+    const auto first = span->first.address;
+    const auto last = span->last.value_or(span->first);
+    if (!last.workbook.isEmpty() || (last.qualified && last.sheet.compare(span->first.sheet, Qt::CaseInsensitive) != 0))
+        return {};
+    return {span->first.sheet, {{qMin(first.row, last.address.row), qMin(first.column, last.address.column)},
+                               {qMax(first.row, last.address.row), qMax(first.column, last.address.column)}}};
+}
+
+ChartLabels chartLabels(const SheetChart &chart, const ChartBinding &binding)
+{
+    auto labels = binding.labels.value_or(chart.labels);
+    labels.percent &= circularChart(chart.kind);
+    return labels;
+}
+
+QString chartPointLabel(const ChartSeriesData &series, int index, ChartLabels labels, std::optional<double> percent)
+{
+    QStringList text;
+    if (labels.series)
+        text.append(series.name);
+    if (labels.category)
+        text.append(series.labels.value(index));
+    if (labels.value)
+        text.append(series.valueLabels.value(index));
+    if (labels.percent && percent)
+        text.append(QString::number(*percent * 100, 'g', 3) + u'%');
+    return text.join(u", "_s);
+}
+
 bool chartSourceValid(const SheetChart &chart)
 {
     const auto area = chart.source;
@@ -128,7 +171,7 @@ ChartKind recommendedChart(const ChartData &data)
 ChartData resolveChartData(const Workbook &book, const FormulaResults &results, int sheetIndex, const SheetChart &chart)
 {
     ChartData data;
-    const auto bindings = chart.bindings.isEmpty() ? rectangularBindings(chart) : chart.bindings;
+    const auto bindings = chartBindings(chart);
     const auto cells = [&](const ChartReference &ref, const QList<Value> &fallback, bool display) {
         const int target = ref.sheet.isEmpty() ? sheetIndex : book.sheetIndex(ref.sheet);
         if (!ref.range.isValid() || ref.range.size() > MaxChartCells || target < 0 || target >= book.sheets.size())
@@ -159,9 +202,12 @@ ChartData resolveChartData(const Workbook &book, const FormulaResults &results, 
         series.name = !title.isEmpty() ? title : !binding.name.isEmpty() ? binding.name : uiText(u"系列 %1").arg(data.size() + 1);
         series.categories = cells(binding.categories, binding.categoryCache, false);
         const auto labels = cells(binding.categories, binding.categoryCache, true);
+        const auto valueLabels = cells(binding.values, binding.valueCache, true);
         for (int i = 0; i < series.values.size(); ++i) {
             const auto label = labels.value(i).display();
             series.labels.append(label.isEmpty() ? QString::number(i + 1) : label);
+            auto formatted = valueLabels.value(i).display();
+            series.valueLabels.append(formatted.isEmpty() ? series.values.at(i).display() : std::move(formatted));
         }
         if (chart.kind == ChartKind::Scatter) {
             for (auto &x : series.categories)

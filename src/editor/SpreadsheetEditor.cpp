@@ -5,6 +5,7 @@
 #include "formula/References.h"
 #include "io/csv/DelimitedText.h"
 #include "model/CellInput.h"
+#include "model/DataValidation.h"
 #include "model/NumberFormat.h"
 #include "model/HomeFormats.h"
 
@@ -17,6 +18,7 @@
 #include <QFormLayout>
 #include <QHeaderView>
 #include <QInputDialog>
+#include <QInputMethod>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -24,6 +26,7 @@
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSignalBlocker>
+#include <QShortcut>
 #include <QSlider>
 #include <QTabBar>
 #include <QTextBoundaryFinder>
@@ -80,7 +83,9 @@ QToolButton *button(const QString &label, const QString &description, QWidget *p
 
 SpreadsheetEditor::SpreadsheetEditor(QWidget *parent)
     : QWidget(parent), m_book(Workbook::blank()), m_results(calculate(m_book)), m_view(new SheetView(this)),
-      m_model(new SheetModel(m_book, m_results, this)), m_history(new QUndoStack(this)),
+      m_model(new SheetModel(m_book, m_results, this, [this](Address address, const QString &text, bool toSelection) {
+          return toSelection ? inputSelection(address, text) : editCell(address, text);
+      })), m_history(new QUndoStack(this)),
       m_name(new QLineEdit(this)), m_formula(new QLineEdit(this)), m_formulaStrip(new QWidget(this)),
       m_stats(new QLabel(this)), m_zoom(new QSlider(Qt::Horizontal, this)),
       m_tabs(new QTabBar(this)), m_resizeTimer(new QTimer(this))
@@ -97,9 +102,9 @@ SpreadsheetEditor::SpreadsheetEditor(QWidget *parent)
     formulaLayout->setSpacing(7);
     m_name->setObjectName(u"nameBox"_s);
     m_name->setAccessibleName(uiText(u"名称框"));
-    m_name->setToolTip(uiText(u"输入单元格或区域地址，例如 B3 或 B3:D8"));
+    m_name->setToolTip(uiText(u"输入单元格、区域地址或定义名称"));
     m_name->setFixedWidth(104);
-    m_name->setMaxLength(32);
+    m_name->setMaxLength(512);
     formulaLayout->addWidget(m_name);
     auto *apply = button(u"✓"_s, uiText(u"确认输入"), m_formulaStrip);
     auto *cancel = button(u"×"_s, uiText(u"取消输入"), m_formulaStrip);
@@ -113,6 +118,13 @@ SpreadsheetEditor::SpreadsheetEditor(QWidget *parent)
     m_formula->setMaxLength(MaxCellText);
     formulaLayout->addWidget(m_formula, 1);
     layout->addWidget(m_formulaStrip);
+    m_validationPrompt = new QLabel(this);
+    m_validationPrompt->setObjectName(u"validationPrompt"_s);
+    m_validationPrompt->setAccessibleName(uiText(u"数据验证输入提示"));
+    m_validationPrompt->setTextFormat(Qt::PlainText);
+    m_validationPrompt->setWordWrap(true);
+    m_validationPrompt->hide();
+    layout->addWidget(m_validationPrompt);
     layout->addWidget(m_view, 1);
 
     auto *sheetStrip = new QWidget(this);
@@ -143,6 +155,10 @@ SpreadsheetEditor::SpreadsheetEditor(QWidget *parent)
     statusLayout->setContentsMargins(13, 1, 13, 1);
     statusLayout->setSpacing(10);
     statusLayout->addWidget(m_stats, 1);
+    m_unsaved = new QLabel(uiText(u"未保存的更改"), status);
+    m_unsaved->setObjectName(u"unsavedChanges"_s);
+    m_unsaved->hide();
+    statusLayout->addWidget(m_unsaved);
     auto *minus = button(u"−"_s, uiText(u"缩小"), status);
     auto *plus = button(u"＋"_s, uiText(u"放大"), status);
     m_zoomText = button({}, uiText(u"设置工作表缩放比例"), status);
@@ -170,7 +186,10 @@ SpreadsheetEditor::SpreadsheetEditor(QWidget *parent)
             [this](int index, int, int size) { queueSize(true, index, size); });
     connect(m_view->selectionModel(), &QItemSelectionModel::currentChanged, this, [this] { updateSelection(); });
     connect(m_view->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] { updateSelection(); });
-    connect(m_model, &SheetModel::textEdited, this, &SpreadsheetEditor::editCell);
+    connect(m_history, &QUndoStack::cleanChanged, this, &SpreadsheetEditor::updateModifiedState);
+    connect(m_history, &QUndoStack::indexChanged, this, &SpreadsheetEditor::updateModifiedState);
+    connect(m_view, &SheetView::cellDraftChanged, this, &SpreadsheetEditor::updateModifiedState);
+    connect(m_formula, &QLineEdit::textChanged, this, &SpreadsheetEditor::updateModifiedState);
     connect(m_view, &SheetView::clearRequested, this, &SpreadsheetEditor::clearContents);
     connect(m_view, &SheetView::chartSelectionChanged, this, &SpreadsheetEditor::selectionUpdated);
     connect(m_view, &SheetView::editChartRequested, this, &SpreadsheetEditor::editChart);
@@ -194,8 +213,15 @@ SpreadsheetEditor::SpreadsheetEditor(QWidget *parent)
     connect(m_view, &SheetView::filterColumnRequested, this, &SpreadsheetEditor::filterColumn);
     connect(m_view, &SheetView::headerMenuRequested, this, &SpreadsheetEditor::showHeaderMenu);
     connect(m_name, &QLineEdit::returnPressed, this, [this] { goTo(m_name->text()); });
-    connect(m_formula, &QLineEdit::editingFinished, this, &SpreadsheetEditor::commitFormula);
-    connect(m_view, &SheetView::formulaCommitRequested, this, &SpreadsheetEditor::commitFormula);
+    m_validationChooser = button(u"▾"_s, uiText(u"选择列表值"), m_formulaStrip);
+    formulaLayout->addWidget(m_validationChooser);
+    connect(m_validationChooser, &QToolButton::clicked, this, &SpreadsheetEditor::chooseValidationValue);
+    connect(m_formula, &QLineEdit::editingFinished, this, [this] { commitFormula(); });
+    connect(m_view, &SheetView::formulaCommitRequested, this, [this] { commitFormula(); });
+    connect(m_view, &SheetView::formulaSelectionCommitRequested, this, [this] {
+        if (commitFormula(true, true))
+            focusGrid();
+    });
     auto *escape = new QAction(m_formula);
     escape->setShortcut(QKeySequence(Qt::Key_Escape));
     escape->setShortcutContext(Qt::WidgetShortcut);
@@ -203,6 +229,7 @@ SpreadsheetEditor::SpreadsheetEditor(QWidget *parent)
     const auto cancelFormula = [this] {
         m_formula->setModified(false);
         updateSelection();
+        updateModifiedState();
         focusGrid();
     };
     connect(escape, &QAction::triggered, this, cancelFormula);
@@ -227,6 +254,20 @@ SpreadsheetEditor::SpreadsheetEditor(QWidget *parent)
         }
         menu.exec(allSheets->mapToGlobal(QPoint(0, allSheets->height())));
     });
+    auto *filterShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_L), m_view);
+    filterShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(filterShortcut, &QShortcut::activated, this, [this] {
+        if (sheet().filter.range.isValid())
+            removeFilter();
+        else
+            filterSelection();
+    });
+    auto *columnMenuShortcut = new QShortcut(QKeySequence(Qt::ALT | Qt::Key_Down), m_view);
+    columnMenuShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(columnMenuShortcut, &QShortcut::activated, this, [this] {
+        if (!chooseValidationValue())
+            filterColumn(m_view->currentAddress().column);
+    });
     connect(m_zoom, &QSlider::valueChanged, this, &SpreadsheetEditor::setZoom);
     connect(m_zoomText, &QToolButton::clicked, this, &SpreadsheetEditor::zoomDialog);
     connect(minus, &QToolButton::clicked, this, [this] { setZoom(sheet().zoom - 10); });
@@ -237,10 +278,13 @@ SpreadsheetEditor::SpreadsheetEditor(QWidget *parent)
     focusGrid();
 }
 
-void SpreadsheetEditor::setWorkbook(Workbook workbook)
+void SpreadsheetEditor::setWorkbook(Workbook workbook, std::optional<FormulaResults> results,
+                                    std::optional<QSet<int>> preparedFilter)
 {
     finishEditing();
     m_history->clear();
+    m_workbookEditRevision = 0;
+    m_nextWorkbookEditRevision = 0;
     m_positions.clear();
     m_clipboard.sheetName.clear();
     for (auto &style : m_clipboard.styles)
@@ -248,8 +292,8 @@ void SpreadsheetEditor::setWorkbook(Workbook workbook)
     m_paintStyles.clear();
     setBorderTool(BorderTool::None);
     m_book = std::move(workbook);
-    m_results = calculate(m_book);
-    updateWorkspace();
+    m_results = results ? std::move(*results) : calculate(m_book);
+    updateWorkspace(std::move(preparedFilter));
     restorePosition();
     focusGrid();
 }
@@ -264,11 +308,80 @@ void SpreadsheetEditor::setWorkbookPath(const QString &path)
     m_book.filePath = path;
 }
 
-void SpreadsheetEditor::finishEditing()
+bool SpreadsheetEditor::finishEditing(bool keepRejected)
 {
-    m_view->finishEditing();
-    commitFormula();
+    if (keepRejected && m_view->isComposing()) {
+        QApplication::inputMethod()->commit();
+        if (m_view->isComposing()) {
+            emit notice(uiText(u"请先完成当前的输入。"));
+            return false;
+        }
+    }
+    if (!m_view->finishEditing(keepRejected))
+        return false;
+    const bool accepted = commitFormula(keepRejected);
     flushSizes();
+    return !keepRejected || accepted;
+}
+
+bool SpreadsheetEditor::hasUnsavedChanges() const
+{
+    return !m_book.protectedDocument && (!m_history->isClean() || m_view->hasCellDraft()
+        || m_formula->isModified() || !m_pendingRows.isEmpty() || !m_pendingColumns.isEmpty());
+}
+
+Workbook SpreadsheetEditor::workbookForDraft() const
+{
+    auto book = m_book;
+    if (!m_pendingRows.isEmpty() || !m_pendingColumns.isEmpty()) {
+        auto &target = book.sheets[book.active];
+        target.rowHeights.insert(m_pendingRows);
+        target.columnWidths.insert(m_pendingColumns);
+    }
+    return book;
+}
+
+Address SpreadsheetEditor::draftSelection() const
+{
+    return m_view->currentAddress();
+}
+
+std::optional<PendingCellInput> SpreadsheetEditor::pendingCellInput() const
+{
+    if (auto input = m_view->pendingCellInput())
+        return input;
+    const auto address = m_view->currentAddress();
+    if (m_formula->isModified() && address.isValid())
+        return PendingCellInput{address, m_formula->text(), m_formula->cursorPosition(), false};
+    return std::nullopt;
+}
+
+void SpreadsheetEditor::restoreDraftInput(Address selection, const std::optional<PendingCellInput> &input)
+{
+    const auto address = input ? input->address : selection;
+    if (address.isValid())
+        m_view->selectRange({address, address});
+    if (!input)
+        return;
+    if (input->inlineEditor && m_view->restoreCellInput(*input))
+        return;
+    if (!formulaBarVisible())
+        setFormulaBarVisible(true);
+    m_formula->setFocus();
+    m_formula->setText(input->text);
+    m_formula->setModified(true);
+    m_formula->setCursorPosition(input->cursor);
+    updateModifiedState();
+}
+
+void SpreadsheetEditor::updateModifiedState()
+{
+    const bool modified = hasUnsavedChanges();
+    if (m_unsaved->isHidden() == modified) {
+        m_unsaved->setVisible(modified);
+        emit modifiedChanged(modified);
+    }
+    emit draftChanged();
 }
 
 CellStyle SpreadsheetEditor::currentStyle() const
@@ -292,47 +405,178 @@ Range SpreadsheetEditor::selection() const
     return range;
 }
 
-void SpreadsheetEditor::editCell(Address address, const QString &text)
+bool SpreadsheetEditor::editCell(Address address, const QString &text)
 {
     if (m_book.protectedDocument || !address.isValid())
-        return;
+        return false;
     address = sheet().anchor(address);
     const auto previous = sheet().cell(address);
     if (cellInputText(m_book, previous) == text)
-        return;
+        return true;
     if (text.startsWith(u'=') && text.contains(u'[')
-        && numberFormatKind(m_book.style(previous.style).numberFormat) != NumberFormatKind::Text
-        && editWorkbookFormula(address, text))
-        return;
+        && numberFormatKind(m_book.style(previous.style).numberFormat) != NumberFormatKind::Text) {
+        if (const auto edited = editWorkbookFormula(address, text))
+            return *edited;
+    }
     const auto next = inputCell(m_book, previous, text);
     const auto &style = m_book.style(next.style);
     if ((style.wrap || style.rotation) && next.formula.isEmpty()) {
         const int height = measuredRowHeight(address, style, next.value);
         if (height > sheet().rowHeights.value(address.row, sheet().defaultRowHeight)) {
+            if (!validateCellChanges({{address, previous, next}})) {
+                updateSelection();
+                return false;
+            }
             auto nextBook = m_book;
             auto &target = nextBook.sheets[nextBook.active];
             target.setCell(address, next);
             target.rowHeights.insert(address.row, height);
             pushWorkbook(uiText(u"编辑单元格"), std::move(nextBook));
-            return;
+            return true;
         }
     }
-    pushChanges(uiText(u"编辑单元格"), {{address, previous, next}});
+    return pushChanges(uiText(u"编辑单元格"), {{address, previous, next}});
 }
 
-void SpreadsheetEditor::commitFormula()
+void SpreadsheetEditor::inputSelectionDialog()
 {
-    if (!m_formula->isModified())
+    if (m_book.protectedDocument || !finishEditing(true))
         return;
-    m_formula->setModified(false);
-    editCell(m_view->currentAddress(), m_formula->text());
+    const auto address = sheet().anchor(m_view->currentAddress());
+    if (!address.isValid())
+        return;
+    bool accepted = false;
+    const auto text = QInputDialog::getText(this, uiText(u"批量输入"), uiText(u"输入选区要使用的值或公式："),
+                                           QLineEdit::Normal, cellInputText(m_book, sheet().cell(address)), &accepted);
+    if (accepted)
+        inputSelection(address, text);
 }
 
-void SpreadsheetEditor::pushChanges(const QString &label, QList<CellChange> changes)
+bool SpreadsheetEditor::inputSelection(Address origin, const QString &text)
+{
+    if (m_book.protectedDocument || !origin.isValid())
+        return false;
+    const auto ranges = m_view->selectedRanges();
+    const auto *merge = sheet().mergeAt(origin);
+    if (ranges.size() == 1 && (ranges.first().size() == 1 || (merge && ranges.first() == *merge))) {
+        if (m_filteredRows.contains(origin.row)) {
+            emit notice(uiText(u"所选区域没有可见单元格。"));
+            return false;
+        }
+        return editCell(origin, text);
+    }
+
+    qint64 count = 0;
+    for (const auto &range : ranges) {
+        count += range.size();
+        if (count > EditLimit || sheet().intersectsMerge(range)) {
+            emit notice(uiText(u"批量输入最多支持 200,000 个单元格，选区不能包含合并单元格。"));
+            return false;
+        }
+    }
+
+    auto working = m_book;
+    QList<CellChange> changes;
+    changes.reserve(count);
+    QSet<CellKey> visited;
+    QMap<int, int> rowHeights;
+    const bool formula = text.startsWith(u'=') && text.size() > 1;
+    bool resolveExternal = formula && text.contains(u'[');
+    bool unavailable = false;
+    auto formulaText = text;
+    for (const auto &range : ranges) {
+        for (int row = range.first.row; row <= range.last.row; ++row) {
+            if (m_filteredRows.contains(row))
+                continue;
+            for (int column = range.first.column; column <= range.last.column; ++column) {
+                const Address at{row, column};
+                if (ranges.size() > 1) {
+                    if (visited.contains(at.key()))
+                        continue;
+                    visited.insert(at.key());
+                }
+                const auto previous = sheet().cell(at);
+                auto entry = text;
+                if (formula && numberFormatKind(m_book.style(previous.style).numberFormat) != NumberFormatKind::Text) {
+                    if (resolveExternal) {
+                        const auto resolved = resolveWorkbookFormula(working, text, unavailable);
+                        if (!resolved)
+                            return false;
+                        formulaText = *resolved;
+                        resolveExternal = false;
+                    }
+                    entry = u'=' + shiftFormula(formulaText.sliced(1), row - origin.row, column - origin.column);
+                }
+                auto next = inputCell(working, previous, entry);
+                if (previous == next)
+                    continue;
+                const auto &style = working.style(next.style);
+                if ((style.wrap || style.rotation) && next.formula.isEmpty()) {
+                    const int existing = rowHeights.value(row, sheet().rowHeights.value(row, sheet().defaultRowHeight));
+                    const int height = measuredRowHeight(at, style, next.value);
+                    if (height > existing)
+                        rowHeights.insert(row, height);
+                }
+                changes.append({at, previous, std::move(next)});
+            }
+        }
+    }
+
+    const auto label = uiText(u"批量输入");
+    if (rowHeights.isEmpty() && working.links.size() == m_book.links.size()) {
+        if (!pushChanges(label, std::move(changes), &working))
+            return false;
+    } else {
+        if (!validateCellChanges(changes, &working))
+            return false;
+        auto &target = working.sheets[working.active];
+        for (auto &change : changes)
+            target.setCell(change.address, std::move(change.next));
+        target.rowHeights.insert(rowHeights);
+        pushWorkbook(label, std::move(working));
+    }
+    if (unavailable)
+        emit notice(uiText(u"无法读取源文件。可在「工作簿链接」中刷新或更改源。"));
+    return true;
+}
+
+bool SpreadsheetEditor::commitFormula(bool keepRejected, bool toSelection)
+{
+    if (!toSelection && !m_formula->isModified())
+        return true;
+    const auto draft = m_formula->text();
+    const auto cursor = m_formula->cursorPosition();
+    const auto start = m_formula->selectionStart();
+    const int length = int(m_formula->selectedText().size());
+    m_formula->setModified(false);
+    const auto address = m_view->currentAddress();
+    const bool accepted = toSelection ? inputSelection(address, draft) : editCell(address, draft);
+    if (!accepted && keepRejected) {
+        m_formula->setFocus();
+        m_formula->setText(draft);
+        m_formula->setModified(true);
+        if (start >= 0)
+            m_formula->setSelection(start, length);
+        else
+            m_formula->setCursorPosition(cursor);
+    } else if (accepted && toSelection) {
+        updateSelection();
+    }
+    updateModifiedState();
+    return accepted;
+}
+
+bool SpreadsheetEditor::pushChanges(const QString &label, QList<CellChange> changes, const Workbook *working)
 {
     changes.removeIf([](const CellChange &change) { return change.previous == change.next; });
     if (changes.isEmpty())
-        return;
+        return true;
+    if (!validateCellChanges(changes, working)) {
+        updateSelection();
+        return false;
+    }
+    if (working)
+        m_book.styles = working->styles;
     const bool changesValues = std::any_of(changes.cbegin(), changes.cend(), [](const CellChange &change) {
         return change.previous.value != change.next.value || change.previous.formula != change.next.formula
             || change.previous.savedResult != change.next.savedResult;
@@ -357,13 +601,44 @@ void SpreadsheetEditor::pushChanges(const QString &label, QList<CellChange> chan
             updateSelection();
         }
     }));
+    return true;
 }
 
 void SpreadsheetEditor::pushWorkbook(const QString &label, Workbook next)
 {
-    m_history->push(new Command(label, [this, old = m_book, next = std::move(next)](bool redo) {
+    pushWorkbookCommand(label, [this, old = m_book, next = std::move(next)](bool redo) {
         applyWorkbook(redo ? next : old);
+    });
+}
+
+void SpreadsheetEditor::pushWorkbookCommand(const QString &label, std::function<void(bool)> apply)
+{
+    const auto previousRevision = m_workbookEditRevision;
+    const auto nextRevision = ++m_nextWorkbookEditRevision;
+    m_history->push(new Command(label, [this, apply = std::move(apply), previousRevision, nextRevision](bool redo) {
+        m_workbookEditRevision = redo ? nextRevision : previousRevision;
+        apply(redo);
     }));
+}
+
+void SpreadsheetEditor::pushFilter(const QString &label, AutoFilter next)
+{
+    if (sheet().filter == next)
+        return;
+    const int index = m_book.active;
+    pushWorkbookCommand(label, [this, index, old = sheet().filter, next = std::move(next)](bool redo) {
+        auto &target = m_book.sheets[index];
+        target.filter = redo ? next : old;
+        // Formulas reference cell values, independent of AutoFilter visibility.
+        if (m_book.active == index) {
+            m_filteredRows = filteredRows(target, m_results, index, {}, m_book.date1904);
+            m_view->applyGeometry(target, m_filteredRows);
+            updateSelection();
+            emit workbookUpdated();
+        } else if (target.visibility == Sheet::Visible) {
+            switchSheet(index);
+        }
+    });
 }
 
 void SpreadsheetEditor::applyWorkbook(Workbook workbook)
@@ -428,9 +703,18 @@ void SpreadsheetEditor::updateTabs()
 void SpreadsheetEditor::updateSelection()
 {
     const auto address = sheet().anchor(m_view->currentAddress());
-    if (!address.isValid())
+    if (!address.isValid()) {
+        m_validationPrompt->hide();
         return;
+    }
     const auto range = selection();
+    const auto *validation = validationAt(sheet(), address);
+    const auto prompt = validation && validation->showPrompt
+        ? QStringList{validation->promptTitle, validation->prompt}.join(u'\n').trimmed() : QString{};
+    m_validationPrompt->setText(prompt);
+    m_validationPrompt->setVisible(!prompt.isEmpty());
+    m_validationChooser->setVisible(validation && validation->type == u"list" && validation->dropdown);
+    m_validationChooser->setEnabled(!m_book.protectedDocument);
     if (!m_name->hasFocus())
         m_name->setText(range.isValid() && range.size() > 1 ? range.name() : address.name());
     if (!m_formula->isModified())
@@ -459,16 +743,17 @@ void SpreadsheetEditor::updateSelection()
     if (numberCount)
         status += uiText(u"    平均值 %1    求和 %2").arg(QString::number(sum / numberCount, 'g', 10),
                                                    QString::number(sum, 'g', 10));
+    m_stats->setTextFormat(Qt::PlainText);
     m_stats->setText(status);
     emit selectionUpdated();
 }
 
-void SpreadsheetEditor::updateWorkspace()
+void SpreadsheetEditor::updateWorkspace(std::optional<QSet<int>> preparedFilter)
 {
     clearFormulaTrace();
     m_view->selectChart();
     updateTabs();
-    m_filteredRows = filteredRows(sheet(), m_results, m_book.active);
+    m_filteredRows = preparedFilter ? std::move(*preparedFilter) : filteredRows(sheet(), m_results, m_book.active, {}, m_book.date1904);
     m_view->applyGeometry(sheet(), m_filteredRows);
     m_view->setClipboardOutline(m_clipboard.sheetName == sheet().name ? m_clipboard.source : Range{});
     m_addSheet->setEnabled(!m_book.protectedDocument);
@@ -476,6 +761,7 @@ void SpreadsheetEditor::updateWorkspace()
     m_model->refresh();
     syncZoomControls();
     updateSelection();
+    updateModifiedState();
     emit workbookUpdated();
 }
 
@@ -498,20 +784,57 @@ void SpreadsheetEditor::activateTab(int tab)
 
 void SpreadsheetEditor::copy(bool cut)
 {
-    finishEditing();
+    copyRange(cut, !cut && sheet().filter.range.isValid() && sheet().filter.isActive());
+}
+
+void SpreadsheetEditor::copyVisibleCells()
+{
+    copyRange(false, true);
+}
+
+void SpreadsheetEditor::copyRange(bool cut, bool visibleOnly)
+{
+    if ((cut && m_book.protectedDocument) || !finishEditing(true))
+        return;
     const auto range = selection();
-    if (!range.isValid() || range.size() > EditLimit) {
+    const auto invalidSize = [this] {
         emit notice(uiText(u"请选择一个连续区域，最多复制 200,000 个单元格。"));
+    };
+    if (!range.isValid() || (!visibleOnly && range.size() > EditLimit)) {
+        invalidSize();
         return;
     }
-    TextRows rows;
-    ClipboardRange clipboard{QUuid::createUuid().toByteArray(), range, {}, m_book.styles};
+    ClipboardRange clipboard{.token = QUuid::createUuid().toByteArray(), .source = range, .styles = m_book.styles};
     clipboard.sheetName = sheet().name;
-    clipboard.cells.reserve(range.size());
-    clipboard.values.reserve(range.size());
-    for (int row = range.first.row; row <= range.last.row; ++row) {
+    for (int column = range.first.column; column <= range.last.column; ++column) {
+        if (!visibleOnly || !sheet().hiddenColumns.contains(column))
+            clipboard.sourceColumns.append(column);
+    }
+    if (!clipboard.sourceColumns.isEmpty()) {
+        for (int row = range.first.row; row <= range.last.row; ++row) {
+            if (visibleOnly && (m_filteredRows.contains(row) || sheet().hiddenRows.contains(row)))
+                continue;
+            clipboard.sourceRows.append(row);
+            if (qint64(clipboard.sourceRows.size()) * clipboard.sourceColumns.size() > EditLimit) {
+                invalidSize();
+                return;
+            }
+        }
+    }
+    if (clipboard.sourceRows.isEmpty()) {
+        emit notice(uiText(u"所选区域没有可见单元格。"));
+        return;
+    }
+
+    TextRows rows;
+    rows.reserve(clipboard.sourceRows.size());
+    const auto count = clipboard.sourceRows.size() * clipboard.sourceColumns.size();
+    clipboard.cells.reserve(count);
+    clipboard.values.reserve(count);
+    for (const int row : clipboard.sourceRows) {
         QStringList fields;
-        for (int column = range.first.column; column <= range.last.column; ++column) {
+        fields.reserve(clipboard.sourceColumns.size());
+        for (const int column : clipboard.sourceColumns) {
             const Address address{row, column};
             const auto cell = sheet().cell(address);
             const auto value = calculatedValue(cell, m_results, m_book.active, address);
@@ -527,7 +850,7 @@ void SpreadsheetEditor::copy(bool cut)
     m_clipboard = std::move(clipboard);
     QApplication::clipboard()->setMimeData(mime);
     m_view->setClipboardOutline(range);
-    if (cut && !m_book.protectedDocument)
+    if (cut)
         clearContents();
 }
 
@@ -556,10 +879,9 @@ void SpreadsheetEditor::pasteSpecial(PasteMode mode)
         emit notice(error);
         return;
     }
-    const auto source = m_clipboard.source;
     const bool transpose = mode == PasteMode::Transpose;
-    int height = internal ? source.last.row - source.first.row + 1 : int(rows.size());
-    int width = internal ? source.last.column - source.first.column + 1 : 0;
+    int height = internal ? int(m_clipboard.sourceRows.size()) : int(rows.size());
+    int width = internal ? int(m_clipboard.sourceColumns.size()) : 0;
     if (!internal) {
         for (const auto &row : rows)
             width = qMax(width, int(row.size()));
@@ -604,8 +926,8 @@ void SpreadsheetEditor::pasteSpecial(PasteMode mode)
                         after.noteAuthor = copied.noteAuthor;
                     }
                     if (!after.formula.isEmpty())
-                        after.formula = shiftFormula(after.formula, to.row - source.first.row - sourceRow,
-                                                     to.column - source.first.column - sourceColumn);
+                        after.formula = shiftFormula(after.formula, to.row - m_clipboard.sourceRows.at(sourceRow),
+                                                     to.column - m_clipboard.sourceColumns.at(sourceColumn));
                 }
             } else if (sourceColumn < rows.at(sourceRow).size()) {
                 auto text = rows.at(sourceRow).at(sourceColumn);
@@ -618,8 +940,8 @@ void SpreadsheetEditor::pasteSpecial(PasteMode mode)
             changes.append({to, before, after});
         }
     }
-    pushChanges(uiText(u"粘贴"), std::move(changes));
-    m_view->selectRange(target);
+    if (pushChanges(uiText(u"粘贴"), std::move(changes)))
+        m_view->selectRange(target);
 }
 
 void SpreadsheetEditor::clearContents()
@@ -813,6 +1135,11 @@ void SpreadsheetEditor::unmergeSelection()
 void SpreadsheetEditor::fillDown()
 {
     fill(FillDirection::Down);
+}
+
+void SpreadsheetEditor::fillRight()
+{
+    fill(FillDirection::Right);
 }
 
 Range SpreadsheetEditor::sortRange(Range singleCellRegion) const
@@ -1076,6 +1403,7 @@ void SpreadsheetEditor::queueSize(bool rows, int index, int size)
     const int maximum = rows ? 546 : 1790;
     pending.insert(index, qBound(1, qRound(size * 100.0 / sheet().zoom), maximum));
     m_resizeTimer->start();
+    updateModifiedState();
 }
 
 void SpreadsheetEditor::flushSizes()
@@ -1097,10 +1425,16 @@ void SpreadsheetEditor::flushSizes()
 void SpreadsheetEditor::goTo(const QString &reference)
 {
     finishEditing();
-    const auto range = Range::parse(reference.trimmed());
+    auto range = Range::parse(reference.trimmed());
     if (!range.isValid()) {
-        emit notice(uiText(u"请输入有效的单元格地址，例如 B3 或 A1:C8。"));
-        return;
+        const auto target = resolvedFormulaRange(m_book, m_book.active, reference);
+        if (!target || !m_book.isSheetVisible(target->sheet)) {
+            emit notice(uiText(u"请输入有效的单元格地址或指向可见工作表区域的名称。"));
+            updateSelection();
+            return;
+        }
+        switchSheet(target->sheet);
+        range = target->range;
     }
     m_view->selectRange(range);
     focusGrid();

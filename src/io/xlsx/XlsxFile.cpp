@@ -1,4 +1,6 @@
 #include "io/xlsx/XlsxFile.h"
+
+#include <QBuffer>
 #include "ui/UiLanguage.h"
 #include "io/xlsx/XlsxStyles.h"
 #include "io/xlsx/XlsxHome.h"
@@ -96,7 +98,8 @@ QString readString(QXmlStreamReader &xml, Workbook &book)
     return result;
 }
 
-bool readSharedStrings(const QByteArray &bytes, QList<QString> &strings, Workbook &book, QString &error)
+bool readSharedStrings(const QByteArray &bytes, QList<QString> &strings, Workbook &book, QString &error,
+                       std::stop_token stop)
 {
     QXmlStreamReader xml(bytes);
     if (!xml.readNextStartElement() || xml.name() != u"sst") {
@@ -104,6 +107,8 @@ bool readSharedStrings(const QByteArray &bytes, QList<QString> &strings, Workboo
         return false;
     }
     while (xml.readNextStartElement()) {
+        if (stop.stop_requested())
+            return false;
         if (xml.name() == u"si")
             strings.append(readString(xml, book));
         else
@@ -179,10 +184,17 @@ class WorksheetReader
 public:
     WorksheetReader(const QByteArray &bytes, Workbook &book, Sheet &sheet, const QList<QString> &strings,
                     const QList<CellStyle> &differential, bool knownNoteDrawing, bool knownTables,
-                    QSet<int> &manualFiltered, QString &drawingId, QString &printerId)
-        : m_xml(bytes), m_book(book), m_sheet(sheet), m_strings(strings), m_differential(differential),
+                    QSet<int> &manualFiltered, QString &drawingId, QString &printerId, std::stop_token stop,
+                    WorkbookReadProgress *progress, qsizetype parsedBytes, qsizetype totalBytes)
+        : m_book(book), m_sheet(sheet), m_strings(strings), m_differential(differential),
           m_knownNoteDrawing(knownNoteDrawing), m_knownTables(knownTables), m_manualFiltered(manualFiltered),
-          m_drawingId(drawingId), m_printerId(printerId) {}
+          m_drawingId(drawingId), m_printerId(printerId), m_stop(stop),
+          m_progress(progress), m_parsedBytes(parsedBytes), m_totalBytes(totalBytes)
+    {
+        m_input.setData(bytes);
+        m_input.open(QIODevice::ReadOnly);
+        m_xml.setDevice(&m_input);
+    }
 
     bool read(QString &error)
     {
@@ -191,15 +203,22 @@ public:
             return false;
         }
         while (m_xml.readNextStartElement()) {
+            if (m_stop.stop_requested())
+                return false;
             const auto name = m_xml.name();
             if (name == u"sheetData") {
                 readRows();
+                if (m_stop.stop_requested())
+                    return false;
             } else if (name == u"cols") {
                 readColumns();
             } else if (name == u"mergeCells") {
                 readMerges();
             } else if (name == u"sheetViews") {
                 readViews();
+            } else if (name == u"dataValidations") {
+                if (!readValidations(m_xml, m_sheet.validations))
+                    m_book.compatibility.insert(uiText(u"数据验证规则"));
             } else if (name == u"autoFilter") {
                 if (!readFilter(m_xml, m_sheet.filter))
                     m_book.compatibility.insert(uiText(u"高级筛选或排序设置"));
@@ -210,6 +229,15 @@ public:
                 readExtensions();
             } else if (name == u"sheetPr") {
                 readSheetProperties();
+            } else if (name == u"headerFooter") {
+                while (m_xml.readNextStartElement()) {
+                    if (!m_xml.readElementText(QXmlStreamReader::IncludeChildElements).trimmed().isEmpty())
+                        m_book.compatibility.insert(uiText(AdvancedPrinting));
+                }
+            } else if (name == u"rowBreaks" || name == u"colBreaks") {
+                const bool rows = name == u"rowBreaks";
+                if (!readPrintBreaks(m_xml, rows ? m_sheet.print.rowBreaks : m_sheet.print.columnBreaks, rows))
+                    m_book.compatibility.insert(uiText(AdvancedPrinting));
             } else if (name == u"pageMargins" || name == u"pageSetup" || name == u"printOptions") {
                 readPrintProperty(name);
             } else {
@@ -225,6 +253,8 @@ public:
         for (auto &entry : m_rules)
             m_sheet.conditionalFormats.append(std::move(entry.second));
         for (auto it = m_sharedFollowers.cbegin(); it != m_sharedFollowers.cend(); ++it) {
+            if (m_stop.stop_requested())
+                return false;
             const auto base = m_shared.constFind(it->id);
             if (base == m_shared.cend()) {
                 error = uiText(u"工作表“%1”中的共享公式缺少源单元格。").arg(m_sheet.name);
@@ -273,14 +303,14 @@ private:
             m_book.protectedDocument = true;
         } else if (name == u"sortState") {
             m_book.compatibility.insert(uiText(u"高级筛选或排序设置"));
-        } else if (name == u"dataValidations" || name == u"hyperlinks") {
-            m_book.compatibility.insert(uiText(u"数据验证或超链接"));
+        } else if (name == u"hyperlinks") {
+            m_book.compatibility.insert(uiText(u"单元格超链接"));
         } else if (name == u"drawing" && m_drawingId.isEmpty() && !attrs.value(OfficeRelsNs, u"id").isEmpty()) {
             m_drawingId = attrs.value(OfficeRelsNs, u"id").toString();
         } else if (name == u"drawing" || (name == u"legacyDrawing" && !m_knownNoteDrawing) || (name == u"tableParts" && !m_knownTables)
                    || name == u"picture" || name == u"oleObjects" || name == u"controls") {
             m_book.compatibility.insert(uiText(u"图表、图片、批注、表格对象或控件"));
-        } else if (name == u"headerFooter" || name == u"rowBreaks" || name == u"colBreaks" || name == u"legacyDrawingHF") {
+        } else if (name == u"legacyDrawingHF") {
             m_book.compatibility.insert(uiText(AdvancedPrinting));
         } else if (name == u"AlternateContent" || name == u"protectedRanges"
                    || name == u"scenarios" || name == u"customSheetViews" || name == u"sheetCalcPr") {
@@ -389,7 +419,10 @@ private:
     void readRows()
     {
         int previousRow = -1;
-        while (m_xml.readNextStartElement()) {
+        int loaded = 0;
+        while (!m_stop.stop_requested() && m_xml.readNextStartElement()) {
+            if (m_progress && (++loaded % 128 == 0))
+                m_progress->report(m_parsedBytes + m_input.pos(), m_totalBytes);
             if (m_xml.name() != u"row") {
                 m_xml.skipCurrentElement();
                 continue;
@@ -412,7 +445,7 @@ private:
             if (attrs.value(u"outlineLevel").toInt() || flag(attrs.value(u"collapsed")))
                 m_book.compatibility.insert(uiText(u"行列分组"));
             int previousColumn = -1;
-            while (m_xml.readNextStartElement()) {
+            while (!m_stop.stop_requested() && m_xml.readNextStartElement()) {
                 if (m_xml.name() != u"c") {
                     m_xml.skipCurrentElement();
                     continue;
@@ -482,6 +515,7 @@ private:
         m_sheet.setCell(address, std::move(cell));
     }
 
+    QBuffer m_input;
     QXmlStreamReader m_xml;
     Workbook &m_book;
     Sheet &m_sheet;
@@ -492,6 +526,10 @@ private:
     QSet<int> &m_manualFiltered;
     QString &m_drawingId;
     QString &m_printerId;
+    std::stop_token m_stop;
+    WorkbookReadProgress *m_progress;
+    qsizetype m_parsedBytes;
+    qsizetype m_totalBytes;
     QList<std::pair<int, ConditionalFormat>> m_rules;
     QMap<int, SharedFormula> m_shared;
     QMap<CellKey, SharedFollower> m_sharedFollowers;
@@ -509,20 +547,40 @@ void readDefinedNames(QXmlStreamReader &xml, Workbook &book, QList<SheetPart> &s
 {
     while (xml.readNextStartElement()) {
         const auto attrs = xml.attributes();
-        const auto name = attrs.value(u"name");
+        const auto name = attrs.value(u"name").toString();
         bool valid = false;
         const int scope = attrs.value(u"localSheetId").toInt(&valid);
+        const bool local = attrs.hasAttribute(u"localSheetId");
+        const bool validScope = valid && scope >= 0 && scope < sheets.size();
         const bool titles = name == u"_xlnm.Print_Titles";
-        if (xml.name() != u"definedName" || (!titles && name != u"_xlnm.Print_Area")
-            || !valid || scope < 0 || scope >= sheets.size()) {
-            book.compatibility.insert(uiText(AdvancedWorkbook));
+        if (xml.name() != u"definedName") {
+            book.compatibility.insert(uiText(u"定义名称"));
             xml.skipCurrentElement();
             continue;
         }
-        auto &sheet = sheets[scope];
-        const auto formula = xml.readElementText(QXmlStreamReader::SkipChildElements);
-        if (!readPrintRanges(formula, sheet.name, titles, sheet.print))
-            book.compatibility.insert(uiText(AdvancedPrinting));
+        auto formula = xml.readElementText(QXmlStreamReader::SkipChildElements).trimmed();
+        if (titles || name == u"_xlnm.Print_Area") {
+            if (!validScope || !readPrintRanges(formula, sheets.at(scope).name, titles, sheets[scope].print))
+                book.compatibility.insert(uiText(AdvancedPrinting));
+            continue;
+        }
+        // Preserve the standard filter database name alongside the worksheet's filter.
+        const bool filterDatabase = name.compare(u"_xlnm._FilterDatabase", Qt::CaseInsensitive) == 0;
+        const auto enabled = [&attrs](QStringView key) {
+            const auto value = attrs.value(key);
+            return value == u"1" || value == u"true" || value == u"on";
+        };
+        const bool advanced = enabled(u"function") || enabled(u"vbProcedure") || enabled(u"xlm")
+            || attrs.value(u"functionGroupId").toUInt() != 0 || enabled(u"workbookParameter");
+        if (name.isEmpty() || formula.isEmpty() || (local && !validScope) || advanced
+            || (name.startsWith(u"_xlnm.", Qt::CaseInsensitive) && (!filterDatabase || !validScope))) {
+            book.compatibility.insert(uiText(u"定义名称"));
+            continue;
+        }
+        if (formula.startsWith(u'='))
+            formula = formula.sliced(1).trimmed();
+        book.definedNames.append({name, std::move(formula), validScope ? sheets.at(scope).name : QString{},
+                                  attrs.value(u"comment").toString(), filterDatabase || enabled(u"hidden")});
     }
 }
 
@@ -784,7 +842,7 @@ QByteArray writeBook(const Workbook &book)
             }
             xml.writeEndElement();
         }
-        if (std::ranges::any_of(book.sheets, [](const Sheet &sheet) {
+        if (!book.definedNames.isEmpty() || std::ranges::any_of(book.sheets, [](const Sheet &sheet) {
             return !sheet.print.areas.isEmpty() || !sheet.print.titles.isEmpty();
         })) {
             xml.writeStartElement(u"definedNames"_s);
@@ -799,6 +857,28 @@ QByteArray writeBook(const Workbook &book)
                     xml.writeCharacters(formula);
                     xml.writeEndElement();
                 }
+            }
+            for (const auto &entry : book.definedNames) {
+                const int scope = entry.scope.isEmpty() ? -1 : book.sheetIndex(entry.scope);
+                if (!entry.scope.isEmpty() && scope < 0)
+                    continue;
+                auto formula = entry.formula;
+                if (entry.name.compare(u"_xlnm._FilterDatabase", Qt::CaseInsensitive) == 0) {
+                    if (scope < 0 || !book.sheets.at(scope).filter.range.isValid())
+                        continue;
+                    const auto &sheet = book.sheets.at(scope);
+                    formula = absoluteFormulaRange(sheet.name, sheet.filter.range);
+                }
+                xml.writeStartElement(u"definedName"_s);
+                xml.writeAttribute(u"name"_s, entry.name);
+                if (scope >= 0)
+                    attr(xml, u"localSheetId"_s, scope);
+                if (entry.hidden)
+                    xml.writeAttribute(u"hidden"_s, u"1");
+                if (!entry.comment.isEmpty())
+                    xml.writeAttribute(u"comment"_s, entry.comment);
+                xml.writeCharacters(formula);
+                xml.writeEndElement();
             }
             xml.writeEndElement();
         }
@@ -925,7 +1005,7 @@ QByteArray writeSheet(const Workbook &book, int index, const FormulaResults &res
             }
             xml.writeEndElement();
         }
-        const auto filtered = filteredRows(sheet, results, index);
+        const auto filtered = filteredRows(sheet, results, index, {}, book.date1904);
         const auto hidden = sheet.hiddenRows | filtered;
         QSet<int> usedRows = hidden;
         for (auto it = sheet.rowHeights.cbegin(); it != sheet.rowHeights.cend(); ++it)
@@ -975,9 +1055,21 @@ QByteArray writeSheet(const Workbook &book, int index, const FormulaResults &res
             xml.writeEndElement();
         }
         writeConditionalFormats(xml, sheet, originalDifferentialCount, differentialIndex);
+        writeValidations(xml, sheet.validations);
         writePageAttributeElement(xml, u"printOptions"_s, sheet.print.options);
-        writePageAttributeElement(xml, u"pageMargins"_s, sheet.print.margins);
+        if (!sheet.print.margins.isEmpty()) {
+            auto margins = sheet.print.margins;
+            const std::pair<QStringView, QStringView> defaults[]{{u"left", u"0.7"}, {u"right", u"0.7"},
+                {u"top", u"0.75"}, {u"bottom", u"0.75"}, {u"header", u"0.3"}, {u"footer", u"0.3"}};
+            for (const auto &[key, value] : defaults) {
+                if (!margins.contains(key.toString()))
+                    margins.insert(key.toString(), value.toString());
+            }
+            writePageAttributeElement(xml, u"pageMargins"_s, margins);
+        }
         writePageAttributeElement(xml, u"pageSetup"_s, sheet.print.setup, !sheet.print.printerSettings.isEmpty());
+        writePrintBreaks(xml, sheet.print.rowBreaks, true);
+        writePrintBreaks(xml, sheet.print.columnBreaks, false);
         if (!sheet.pictures.isEmpty() || !sheet.charts.isEmpty()) {
             xml.writeEmptyElement(u"drawing"_s);
             xml.writeAttribute(OfficeRelsNs, u"id"_s, u"sheetDrawing");
@@ -1017,11 +1109,22 @@ QByteArray writeSheet(const Workbook &book, int index, const FormulaResults &res
 
 }
 
-bool readXlsx(const QString &path, Workbook &book, QString &error)
+bool readXlsx(const QString &path, Workbook &book, QString &error, WorkbookReadProgress *progress,
+              XlsxSource *source, FormulaResults *evaluated)
 {
     ZipPackage parts;
-    if (!readZip(path, parts, error))
+    const auto stop = progress ? progress->stop.get_token() : std::stop_token{};
+    if (!readZip(path, parts, error, progress) || stop.stop_requested())
         return false;
+    return xlsx::decodePackage(std::move(parts), path, book, error, progress, source, evaluated);
+}
+
+bool xlsx::decodePackage(ZipPackage parts, const QString &path, Workbook &book, QString &error,
+                         WorkbookReadProgress *progress, XlsxSource *source, FormulaResults *evaluated)
+{
+    const auto stop = progress ? progress->stop.get_token() : std::stop_token{};
+    if (progress)
+        progress->begin(WorkbookReadStage::ParseWorkbook);
     const auto main = partOfType(relationships(parts), u"officeDocument");
     if (main.isEmpty()) {
         error = uiText(u"未找到 XLSX 工作簿部件。");
@@ -1050,13 +1153,26 @@ bool readXlsx(const QString &path, Workbook &book, QString &error)
         return false;
     const auto sharedStrings = partOfType(rels, u"sharedStrings");
     QList<QString> strings;
-    if (!sharedStrings.isEmpty() && !readSharedStrings(parts.value(sharedStrings), strings, result, error))
+    if (!sharedStrings.isEmpty() && !readSharedStrings(parts.value(sharedStrings), strings, result, error, stop))
         return false;
     const int originalActive = std::exchange(result.active, -1);
     QList<QSet<int>> manualFiltered;
+    QStringList worksheetParts;
     bool hasActiveFilters = false;
     qint64 remainingPicturePixels = MaxWorkbookPicturePixels;
+    qsizetype totalXmlBytes = 0;
+    qsizetype parsedXmlBytes = 0;
+    if (progress) {
+        for (const auto &part : sheets) {
+            const auto rel = rels.value(part.id);
+            if (rel.type == u"worksheet")
+                totalXmlBytes += parts.value(rel.part).size();
+        }
+        progress->report(0, totalXmlBytes);
+    }
     for (int index = 0; index < sheets.size(); ++index) {
+        if (stop.stop_requested())
+            return false;
         const auto &part = sheets.at(index);
         const auto rel = rels.value(part.id);
         if (rel.type != u"worksheet") {
@@ -1096,9 +1212,13 @@ bool readXlsx(const QString &path, Workbook &book, QString &error)
         QSet<int> manual;
         QString drawingId;
         QString printerId;
-        if (!WorksheetReader(parts.value(rel.part), result, sheet, strings, differential,
-                             knownDrawing, knownTables, manual, drawingId, printerId).read(error))
+        const auto xml = parts.value(rel.part);
+        if (!WorksheetReader(xml, result, sheet, strings, differential, knownDrawing, knownTables,
+                             manual, drawingId, printerId, stop, progress, parsedXmlBytes, totalXmlBytes).read(error))
             return false;
+        parsedXmlBytes += xml.size();
+        if (progress)
+            progress->report(parsedXmlBytes, totalXmlBytes);
         if (!printerId.isEmpty()) {
             const auto printer = sheetRels.value(printerId);
             if (printer.type == u"printerSettings")
@@ -1130,8 +1250,10 @@ bool readXlsx(const QString &path, Workbook &book, QString &error)
             else
                 result.compatibility.insert(uiText(u"同一工作表中的多个筛选区域"));
         }
-        hasActiveFilters |= !sheet.filter.values.isEmpty();
+        hasActiveFilters |= sheet.filter.isActive();
         manualFiltered.append(std::move(manual));
+        if (source)
+            worksheetParts.append(rel.part);
         if (index == originalActive)
             result.active = int(result.sheets.size());
         result.sheets.append(std::move(sheet));
@@ -1145,29 +1267,46 @@ bool readXlsx(const QString &path, Workbook &book, QString &error)
         error = uiText(u"没有可显示的单元格工作表。");
         return false;
     }
+    if (result.definedNames.removeIf([&](const DefinedName &entry) {
+            return !entry.scope.isEmpty() && result.sheetIndex(entry.scope) < 0;
+        })) {
+        result.compatibility.insert(uiText(u"定义名称"));
+    }
     if (!result.ensureVisibleActiveSheet()) {
         error = uiText(u"工作簿没有可见工作表。");
         return false;
     }
+    FormulaResults values;
+    if (hasActiveFilters || evaluated)
+        values = calculate(result, stop, progress);
+    if (stop.stop_requested())
+        return false;
     if (hasActiveFilters) {
-        const auto values = calculate(result);
+        if (progress)
+            progress->begin(WorkbookReadStage::PrepareView);
         for (int index = 0; index < result.sheets.size(); ++index) {
             auto &sheet = result.sheets[index];
-            sheet.hiddenRows -= filteredRows(sheet, values, index);
+            sheet.hiddenRows -= filteredRows(sheet, values, index, stop, result.date1904);
             sheet.hiddenRows |= manualFiltered.at(index);
+            if (stop.stop_requested())
+                return false;
         }
     }
+    if (evaluated)
+        *evaluated = std::move(values);
+    if (source)
+        *source = {std::move(parts), main, sharedStrings, std::move(worksheetParts), result};
     book = std::move(result);
     return true;
 }
 
-bool writeXlsx(const QString &path, const Workbook &book, const FormulaResults &results, QString &error)
+bool xlsx::encodePackage(const QString &path, const Workbook &book, const FormulaResults &results,
+                         ZipPackage &parts, QString &error)
 {
     if (book.protectedDocument || book.sheets.isEmpty() || book.styles.isEmpty()) {
         error = uiText(u"当前工作簿无法写入。");
         return false;
     }
-    ZipPackage parts;
     QList<bool> notes;
     QList<bool> threads;
     QList<bool> drawings;
@@ -1289,7 +1428,21 @@ bool writeXlsx(const QString &path, const Workbook &book, const FormulaResults &
             ++tableId;
         }
     }
-    return writeZip(path, parts, error);
+    return true;
+}
+
+bool writeXlsx(const QString &path, const Workbook &book, const FormulaResults &results, QString &error, XlsxSource *source)
+{
+    ZipPackage parts;
+    if (!xlsx::encodePackage(path, book, results, parts, error) || !writeZip(path, parts, error))
+        return false;
+    if (source) {
+        QStringList worksheets;
+        for (int i = 0; i < book.sheets.size(); ++i)
+            worksheets.append(u"xl/"_s + sheetPart(i));
+        *source = {std::move(parts), u"xl/workbook.xml"_s, {}, std::move(worksheets), book};
+    }
+    return true;
 }
 
 }

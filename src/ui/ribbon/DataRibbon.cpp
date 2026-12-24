@@ -134,6 +134,14 @@ void Ribbon::buildData(QHBoxLayout *page)
     m_editControls.append(tool(cleanup, uiText(u"清理空格"), uiText(u"清理选区中多余的文本空格"),
         [this] { m_editor.trimSelection(); }, false, u"clear"));
 
+    m_editControls.append(tool(cleanup, uiText(u"分列"), uiText(u"按分隔符拆分文本"),
+        [this] { m_editor.splitColumn(); }, false, u"cellFormat"));
+
+    m_editControls.append(tool(cleanup, uiText(u"数据验证"), uiText(u"设置允许输入的内容和提示"),
+        [this] { m_editor.dataValidationDialog(); }, false, u"filter"));
+    m_editControls.append(tool(cleanup, uiText(u"选择列表值"), uiText(u"从当前单元格的验证列表选择"),
+        [this] { m_editor.chooseValidationValue(); }, false, u"cellFormat"));
+
     buildChartGroup(page);
 
     auto *links = row(group(page, uiText(u"工作簿链接"), false));

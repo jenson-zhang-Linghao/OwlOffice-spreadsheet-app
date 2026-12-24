@@ -6,6 +6,7 @@
 #include <QPointer>
 #include <QSettings>
 #include <QTranslator>
+#include <QTimer>
 #include <utility>
 
 namespace {
@@ -58,6 +59,16 @@ public:
             window.openPath(std::exchange(m_pendingFile, {}));
         else if (arguments().size() > 1)
             window.openPath(arguments().at(1));
+        else
+            QTimer::singleShot(0, &window, [this] {
+                if (!m_window || m_receivedFileOpen)
+                    return;
+                m_startupRecovery = true;
+                m_window->recoverDrafts();
+                m_startupRecovery = false;
+                if (m_window && !m_pendingFile.isEmpty())
+                    m_window->openPath(std::exchange(m_pendingFile, {}));
+            });
     }
 
 protected:
@@ -68,7 +79,8 @@ protected:
         const auto path = static_cast<QFileOpenEvent *>(event)->file();
         if (path.isEmpty())
             return QApplication::event(event);
-        if (m_window)
+        m_receivedFileOpen = true;
+        if (m_window && !m_startupRecovery)
             m_window->openPath(path);
         else
             m_pendingFile = path;
@@ -78,6 +90,8 @@ protected:
 private:
     QPointer<hump::MainWindow> m_window;
     QString m_pendingFile;
+    bool m_receivedFileOpen = false;
+    bool m_startupRecovery = false;
 };
 
 }

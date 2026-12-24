@@ -6,19 +6,23 @@
 #include "model/HomeFormats.h"
 #include "model/NumberFormat.h"
 
+#include <QAbstractListModel>
 #include <QApplication>
 #include <QCheckBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QPushButton>
 #include <QFontMetricsF>
 #include <QFormLayout>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListView>
 #include <QListWidget>
 #include <QMessageBox>
 #include <QRegularExpression>
+#include <QSortFilterProxyModel>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <array>
@@ -31,6 +35,67 @@ namespace hump {
 namespace {
 
 constexpr qint64 AreaLimit = 200'000;
+
+class FilterValuesModel final : public QAbstractListModel
+{
+public:
+    FilterValuesModel(QStringList values, QSet<QString> checked, QObject *parent)
+        : QAbstractListModel(parent), m_values(std::move(values)), m_checked(std::move(checked)) {}
+
+    int rowCount(const QModelIndex &parent = {}) const override
+    {
+        return parent.isValid() ? 0 : int(m_values.size());
+    }
+
+    QVariant data(const QModelIndex &index, int role) const override
+    {
+        if (!index.isValid())
+            return {};
+        const auto &key = m_values.at(index.row());
+        if (role == Qt::DisplayRole)
+            return key.isEmpty() ? uiText(u"（空白）") : key;
+        if (role == Qt::CheckStateRole)
+            return m_checked.contains(key) ? Qt::Checked : Qt::Unchecked;
+        return {};
+    }
+
+    Qt::ItemFlags flags(const QModelIndex &index) const override
+    {
+        return index.isValid() ? QAbstractListModel::flags(index) | Qt::ItemIsUserCheckable : Qt::NoItemFlags;
+    }
+
+    bool setData(const QModelIndex &index, const QVariant &value, int role) override
+    {
+        if (role != Qt::CheckStateRole || !index.isValid())
+            return false;
+        setChecked(index, value.toInt() == Qt::Checked);
+        emit dataChanged(index, index, {Qt::CheckStateRole});
+        return true;
+    }
+
+    void checkMatches(const QSortFilterProxyModel &matches, bool checked)
+    {
+        for (int row = 0; row < matches.rowCount(); ++row)
+            setChecked(matches.mapToSource(matches.index(row, 0)), checked);
+        if (!m_values.isEmpty())
+            emit dataChanged(index(0), index(rowCount() - 1), {Qt::CheckStateRole});
+    }
+
+    const QSet<QString> &checked() const { return m_checked; }
+
+private:
+    void setChecked(const QModelIndex &index, bool checked)
+    {
+        const auto &key = m_values.at(index.row());
+        if (checked)
+            m_checked.insert(key);
+        else
+            m_checked.remove(key);
+    }
+
+    QStringList m_values;
+    QSet<QString> m_checked;
+};
 
 Cell transferred(Cell cell, Address from, Address to)
 {
@@ -259,32 +324,55 @@ void SpreadsheetEditor::applyBorder(BorderMode mode, Border line, Border bottom,
 
 void SpreadsheetEditor::fill(FillDirection direction)
 {
-    if (m_book.protectedDocument)
+    if (m_book.protectedDocument || !finishEditing(true))
         return;
-    finishEditing();
-    const auto area = selection();
+    auto area = selection();
+    const bool series = direction == FillDirection::Series;
+    const bool vertical = direction == FillDirection::Down || direction == FillDirection::Up
+        || (series && area.last.row > area.first.row);
+    const bool backwards = direction == FillDirection::Up || direction == FillDirection::Left;
+    if (area.isValid() && !series) {
+        if (vertical) {
+            int &source = backwards ? area.last.row : area.first.row;
+            const int step = backwards ? 1 : -1;
+            if (area.first.row == area.last.row) {
+                source += step;
+                while (source >= 0 && source < MaxRows && m_filteredRows.contains(source))
+                    source += step;
+            } else {
+                while (area.first.row <= area.last.row && m_filteredRows.contains(source))
+                    source -= step;
+            }
+        } else if (area.first.column == area.last.column) {
+            if (backwards)
+                ++area.last.column;
+            else
+                --area.first.column;
+        }
+    }
     if (area.size() < 2 || area.size() > AreaLimit || sheet().intersectsMerge(area)) {
         emit notice(uiText(u"请选择可填充的连续区域。"));
         return;
     }
-    const bool series = direction == FillDirection::Series;
-    const bool vertical = direction == FillDirection::Down || direction == FillDirection::Up
-        || (series && area.last.row > area.first.row);
+
     QList<CellChange> changes;
     for (int row = area.first.row; row <= area.last.row; ++row) {
+        if (!series && m_filteredRows.contains(row))
+            continue;
         for (int column = area.first.column; column <= area.last.column; ++column) {
             const Address to{row, column};
-            const Address from{vertical ? (direction == FillDirection::Up ? area.last.row : area.first.row) : row,
-                vertical ? column : (direction == FillDirection::Left ? area.last.column : area.first.column)};
+            const Address from{vertical ? (backwards ? area.last.row : area.first.row) : row,
+                vertical ? column : (backwards ? area.last.column : area.first.column)};
             if (from == to)
                 continue;
             auto cell = transferred(sheet().cell(from), from, to);
-            cell.comments = sheet().cell(to).comments;
+            const auto before = sheet().cell(to);
+            cell.comments = before.comments;
             if (series) {
                 const Address next{from.row + int(vertical), from.column + int(!vertical)};
                 cell = seriesCell(std::move(cell), sheet().cell(next), vertical ? row - from.row : column - from.column);
             }
-            changes.append({to, sheet().cell(to), cell});
+            changes.append({to, before, std::move(cell)});
         }
     }
     pushChanges(series ? uiText(u"填充序列") : uiText(u"填充单元格"), std::move(changes));
@@ -759,7 +847,7 @@ void SpreadsheetEditor::insertTable()
 
 void SpreadsheetEditor::updateFilteredRows()
 {
-    const auto hidden = filteredRows(sheet(), m_results, m_book.active);
+    const auto hidden = filteredRows(sheet(), m_results, m_book.active, {}, m_book.date1904);
     if (hidden != m_filteredRows) {
         m_filteredRows = hidden;
         m_view->applyGeometry(sheet(), m_filteredRows);
@@ -775,11 +863,8 @@ void SpreadsheetEditor::filterSelection()
     if (sheet().filter.range.isValid()) {
         if (area.isValid() && sheet().filter.range.contains(area.first) && sheet().filter.range.contains(area.last))
             filterColumn(area.first.column);
-        else {
-            auto next = m_book;
-            next.sheets[next.active].filter = {};
-            pushWorkbook(uiText(u"取消筛选"), std::move(next));
-        }
+        else
+            pushFilter(uiText(u"取消筛选"), {});
         return;
     }
     const auto range = area.size() == 1 ? currentRegion(sheet(), area.first) : area;
@@ -787,9 +872,7 @@ void SpreadsheetEditor::filterSelection()
         emit notice(uiText(u"请选择含有标题和数据的连续区域。"));
         return;
     }
-    auto next = m_book;
-    next.sheets[next.active].filter.range = range;
-    pushWorkbook(uiText(u"启用筛选"), std::move(next));
+    pushFilter(uiText(u"启用筛选"), AutoFilter{.range = range});
     filterColumn(qBound(range.first.column, area.first.column, range.last.column));
 }
 
@@ -800,15 +883,26 @@ void SpreadsheetEditor::filterColumn(int column)
     if (m_book.protectedDocument || !filter.range.isValid() || column < filter.range.first.column || column > filter.range.last.column)
         return;
     QSet<QString> distinct;
+    const auto dateGroups = dateFilterKeys(filter.dates.value(column));
+    auto selected = filter.values.value(column);
     for (int row = filter.range.first.row + 1; row <= filter.range.last.row; ++row) {
         const Address at{row, column};
-        distinct.insert(calculatedValue(sheet().cell(at), m_results, m_book.active, at).display());
-        if (distinct.size() > 10'000) {
-            emit notice(uiText(u"此列的不同值超过 10,000 个，无法列出全部筛选值。"));
+        const auto cell = sheet().cells().constFind(at.key());
+        const auto value = cell == sheet().cells().cend() ? Value{} : calculatedValue(cell.value(), m_results, m_book.active, at);
+        const auto key = value.display();
+        distinct.insert(key);
+        if (matchesDateFilter(value, dateGroups, m_book.date1904))
+            selected.insert(key);
+        if (distinct.size() > AreaLimit) {
+            emit notice(uiText(u"此列的不同值超过 200,000 个，请使用条件筛选。"));
+            filterConditions(column);
             return;
         }
     }
-    const auto selected = filter.values.value(column, distinct);
+    if (!filter.values.contains(column) && dateGroups.isEmpty())
+        selected = distinct;
+    else
+        selected.intersect(distinct);
     auto keys = distinct.values();
     keys.sort(Qt::CaseInsensitive);
     QDialog dialog(this);
@@ -817,24 +911,36 @@ void SpreadsheetEditor::filterColumn(int column)
     auto *all = new QCheckBox(uiText(u"全选"), &dialog);
     auto *search = new QLineEdit(&dialog);
     search->setPlaceholderText(uiText(u"搜索筛选值"));
-    auto *items = new QListWidget(&dialog);
-    for (const auto &key : keys) {
-        auto *item = new QListWidgetItem(key.isEmpty() ? uiText(u"（空白）") : key, items);
-        item->setData(Qt::UserRole, key);
-        item->setCheckState(selected.contains(key) ? Qt::Checked : Qt::Unchecked);
-    }
+    auto *items = new QListView(&dialog);
+    items->setObjectName(u"filterValues"_s);
+    items->setUniformItemSizes(true);
+    items->setLayoutMode(QListView::Batched);
+    auto *valuesModel = new FilterValuesModel(std::move(keys), selected, items);
+    auto *matches = new QSortFilterProxyModel(items);
+    matches->setSourceModel(valuesModel);
+    matches->setFilterCaseSensitivity(Qt::CaseInsensitive);
+    matches->setDynamicSortFilter(false);
+    items->setModel(matches);
     all->setChecked(selected == distinct);
-    connect(all, &QCheckBox::toggled, &dialog, [items](bool check) {
-        for (int i = 0; i < items->count(); ++i) {
-            if (!items->item(i)->isHidden())
-                items->item(i)->setCheckState(check ? Qt::Checked : Qt::Unchecked);
-        }
+    connect(all, &QCheckBox::toggled, &dialog, [matches, valuesModel](bool check) {
+        valuesModel->checkMatches(*matches, check);
     });
-    connect(search, &QLineEdit::textChanged, &dialog, [items](const QString &text) {
-        for (int i = 0; i < items->count(); ++i)
-            items->item(i)->setHidden(!items->item(i)->text().contains(text, Qt::CaseInsensitive));
-    });
+    connect(search, &QLineEdit::textChanged, matches, &QSortFilterProxyModel::setFilterFixedString);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    auto *custom = buttons->addButton(uiText(u"条件筛选…"), QDialogButtonBox::ActionRole);
+    auto *clearColumn = buttons->addButton(uiText(u"清除此列"), QDialogButtonBox::ActionRole);
+    clearColumn->setEnabled(filter.hasColumn(column));
+    bool configureConditions = false;
+    connect(custom, &QPushButton::clicked, &dialog, [&] {
+        configureConditions = true;
+        dialog.reject();
+    });
+    connect(clearColumn, &QPushButton::clicked, &dialog, [&] {
+        auto next = sheet().filter;
+        next.clearColumn(column);
+        pushFilter(uiText(u"清除筛选条件"), std::move(next));
+        dialog.reject();
+    });
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     layout->addWidget(search);
@@ -842,27 +948,23 @@ void SpreadsheetEditor::filterColumn(int column)
     layout->addWidget(items);
     layout->addWidget(buttons);
     dialog.resize(320, 410);
-    if (dialog.exec() != QDialog::Accepted)
+    if (dialog.exec() != QDialog::Accepted) {
+        if (configureConditions)
+            filterConditions(column);
         return;
-    QSet<QString> values;
-    for (int i = 0; i < items->count(); ++i) {
-        const auto *item = items->item(i);
-        if (item->checkState() == Qt::Checked)
-            values.insert(item->data(Qt::UserRole).toString());
     }
-    if (values == selected)
+    const auto &values = valuesModel->checked();
+    if (values == selected && !filter.conditions.contains(column))
         return;
     if (values.isEmpty()) {
         emit notice(uiText(u"请至少保留一个筛选值。"));
         return;
     }
-    auto next = m_book;
-    auto &filters = next.sheets[next.active].filter.values;
-    if (values == distinct)
-        filters.remove(column);
-    else
-        filters.insert(column, values);
-    pushWorkbook(uiText(u"按列筛选"), std::move(next));
+    auto next = sheet().filter;
+    next.clearColumn(column);
+    if (values != distinct)
+        next.values.insert(column, values);
+    pushFilter(uiText(u"按列筛选"), std::move(next));
 }
 
 void SpreadsheetEditor::clearFilter()
@@ -870,11 +972,9 @@ void SpreadsheetEditor::clearFilter()
     if (m_book.protectedDocument)
         return;
     finishEditing();
-    if (sheet().filter.values.isEmpty())
+    if (!sheet().filter.isActive())
         return;
-    auto next = m_book;
-    next.sheets[next.active].filter.values.clear();
-    pushWorkbook(uiText(u"清除筛选条件"), std::move(next));
+    pushFilter(uiText(u"清除筛选条件"), AutoFilter{.range = sheet().filter.range});
 }
 
 void SpreadsheetEditor::removeFilter()
@@ -884,9 +984,7 @@ void SpreadsheetEditor::removeFilter()
     finishEditing();
     if (!sheet().filter.range.isValid())
         return;
-    auto next = m_book;
-    next.sheets[next.active].filter = {};
-    pushWorkbook(uiText(u"取消筛选"), std::move(next));
+    pushFilter(uiText(u"取消筛选"), {});
 }
 
 void SpreadsheetEditor::editNote()

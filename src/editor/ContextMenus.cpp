@@ -79,6 +79,7 @@ void SpreadsheetEditor::addClipboardMenuActions(QMenu &menu, bool canCopy, bool 
     const bool internal = pasteEnabled && hasClipboardRange();
     command(menu, uiTextView(u"剪切"), u"cut", writable && canCopy, [this] { copy(true); }, QKeySequence::Cut);
     command(menu, uiTextView(u"复制"), u"copy", canCopy, [this] { copy(); }, QKeySequence::Copy);
+    command(menu, uiTextView(u"仅复制可见单元格"), u"copy", selection().isValid(), [this] { copyVisibleCells(); });
     command(menu, uiTextView(u"粘贴"), u"paste", pasteEnabled, [this] { paste(); }, QKeySequence::Paste);
     auto &special = submenu(menu, uiTextView(u"选择性粘贴"), u"paste", pasteEnabled);
     command(special, uiTextView(u"粘贴值"), {}, pasteEnabled, [this] { pasteSpecial(PasteMode::Values); });
@@ -148,13 +149,17 @@ void SpreadsheetEditor::showGridMenu(const QPoint &position)
     if (filter.isValid()) {
         command(filterMenu, uiTextView(u"打开该列筛选菜单…"), {}, writable && filteredColumn,
                 [this, active] { filterColumn(active.column); });
-        command(filterMenu, uiTextView(u"清除筛选条件"), {}, writable && !sheet().filter.values.isEmpty(), [this] { clearFilter(); });
+        command(filterMenu, uiTextView(u"清除筛选条件"), {}, writable && sheet().filter.isActive(), [this] { clearFilter(); });
         command(filterMenu, uiTextView(u"关闭自动筛选"), {}, writable, [this] { removeFilter(); });
     } else {
         command(filterMenu, uiTextView(u"开启自动筛选…"), {}, canStartFilter, [this] { filterSelection(); });
     }
-    command(menu, uiTextView(u"向下填充"), u"fillDown", canFormat && area.isValid() && area.last.row > area.first.row && !merged,
+    command(menu, uiTextView(u"向下填充"), u"fillDown",
+            canFormat && area.isValid() && !merged && (area.last.row > area.first.row || area.first.row > 0),
             [this] { fillDown(); }, QKeySequence(Qt::CTRL | Qt::Key_D));
+    command(menu, uiTextView(u"向右填充"), u"fillDown",
+            canFormat && area.isValid() && !merged && (area.last.column > area.first.column || area.first.column > 0),
+            [this] { fillRight(); }, QKeySequence(Qt::CTRL | Qt::Key_R));
     command(menu, uiTextView(u"查找…"), u"find", true, [this] { findReplace(false); }, QKeySequence::Find);
     menu.addSeparator();
     command(menu, uiTextView(u"设置单元格格式…"), u"cellFormat", canFormat, [this] { formatCellsDialog(); });

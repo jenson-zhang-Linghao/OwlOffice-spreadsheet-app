@@ -46,12 +46,13 @@ bool plainPicture(const QDomElement &picture, const QDomElement &fill)
     const auto crop = child(fill, u"srcRect");
     const auto stretch = child(fill, u"stretch");
     const auto blip = child(fill, u"blip");
+    const auto line = child(style, u"ln");
     return child(picture, u"style").isNull() && child(fill, u"tile").isNull()
         && (crop.isNull() || crop.attributes().isEmpty())
         && child(stretch, u"fillRect").attributes().isEmpty()
         && blip.firstChildElement().isNull()
         && (geometry.isNull() || geometry.attribute(u"prst"_s) == u"rect")
-        && child(style, u"custGeom").isNull() && child(style, u"ln").isNull()
+        && child(style, u"custGeom").isNull() && (line.isNull() || !child(line, u"noFill").isNull())
         && child(style, u"effectLst").isNull() && child(style, u"effectDag").isNull()
         && emptyOrZero(u"rot"_s) && emptyOrZero(u"flipH"_s) && emptyOrZero(u"flipV"_s);
 }
@@ -96,6 +97,13 @@ QSize drawingSize(const Sheet &sheet, const QDomElement &anchor, Address first, 
     }
     if (anchor.localName() != u"twoCellAnchor")
         return {};
+    if (anchor.attribute(u"editAs"_s) == u"oneCell") {
+        const auto picture = child(anchor, u"pic");
+        const auto ext = child(child(child(picture, u"spPr"), u"xfrm"), u"ext");
+        const QSize size(pixels(ext.attribute(u"cx"_s)), pixels(ext.attribute(u"cy"_s)));
+        if (!size.isEmpty())
+            return size;
+    }
     const auto to = child(anchor, u"to");
     const auto last = anchorCell(to);
     const auto endOffset = anchorOffset(to);
@@ -190,7 +198,9 @@ bool readDrawings(const QByteArray &drawing, const std::function<QByteArray(QStr
         const auto picture = child(anchor, u"pic");
         const auto fill = child(picture, u"blipFill");
         const auto blip = child(fill, u"blip");
-        if (anchor.localName() != u"oneCellAnchor" || picture.isNull() || !plainPicture(picture, fill)) {
+        const bool fixedSize = anchor.localName() == u"oneCellAnchor"
+            || (anchor.localName() == u"twoCellAnchor" && anchor.attribute(u"editAs"_s) == u"oneCell");
+        if (!fixedSize || picture.isNull() || !plainPicture(picture, fill)) {
             supported = false;
             continue;
         }

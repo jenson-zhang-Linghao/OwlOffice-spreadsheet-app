@@ -74,7 +74,11 @@ void SheetView::applyFrozenPanes(const Sheet &sheet, const QSet<int> &filteredRo
     const bool rows = m_freeze.row > 0;
     const bool columns = m_freeze.column > 0;
     if (rows || columns) {
-        for (auto &pane : m_frozenPanes) {
+        const std::array needed{rows, columns, rows && columns};
+        for (size_t index = 0; index < needed.size(); ++index) {
+            if (!needed[index])
+                continue;
+            auto *&pane = m_frozenPanes[index];
             if (!pane) {
                 pane = new SheetView(this);
                 pane->m_frozenOwner = this;
@@ -119,6 +123,8 @@ void SheetView::updateFrozenGeometry()
     const int top = viewportRect.top();
     const auto show = [&](int index, QSize size, int h, int v, bool visible) {
         auto *pane = m_frozenPanes.at(index);
+        if (!pane)
+            return;
         pane->setVisible(visible);
         if (!visible)
             return;

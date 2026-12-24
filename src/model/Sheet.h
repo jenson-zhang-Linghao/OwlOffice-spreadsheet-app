@@ -14,7 +14,7 @@ namespace hump {
 
 struct ConditionalFormat
 {
-    enum class Kind { Greater, Less, Between, Equal, Text, Duplicate, ColorScale };
+    enum class Kind { Greater, Less, Between, Equal, Text, Duplicate, ColorScale, Expression };
     Range range;
     Kind kind = Kind::Greater;
     double first = 0;
@@ -26,14 +26,70 @@ struct ConditionalFormat
     QColor middle{QStringLiteral("#ffeb84")};
     QColor high{QStringLiteral("#63be7b")};
     int originalDifferentialId = -1;
+    QString formula;
+    bool stopIfTrue = false;
     bool usesOriginalDifferential(int count) const { return originalDifferentialId >= 0 && originalDifferentialId < count; }
     bool operator==(const ConditionalFormat &) const = default;
+};
+
+struct FilterCriterion
+{
+    QString operation;
+    QString operand;
+    bool operator==(const FilterCriterion &) const = default;
+};
+
+struct CustomFilter
+{
+    QList<FilterCriterion> criteria;
+    bool all = true;
+    bool operator==(const CustomFilter &) const = default;
+};
+
+struct DataValidation
+{
+    Range range;
+    QString type;
+    QString operation = QStringLiteral("between");
+    QString first;
+    QString second;
+    QString promptTitle;
+    QString prompt;
+    QString errorTitle;
+    QString error;
+    QString errorStyle = QStringLiteral("stop");
+    bool allowBlank = true;
+    bool showPrompt = false;
+    bool showError = true;
+    bool dropdown = true;
+    bool operator==(const DataValidation &) const = default;
+};
+
+struct DateFilterGroup
+{
+    int year = 0;
+    int month = 0;
+    int day = 0;
+    bool operator==(const DateFilterGroup &) const = default;
 };
 
 struct AutoFilter
 {
     Range range;
     QMap<int, QSet<QString>> values;
+    QMap<int, CustomFilter> conditions;
+    QMap<int, QList<DateFilterGroup>> dates;
+    bool isActive() const { return !values.isEmpty() || !conditions.isEmpty() || !dates.isEmpty(); }
+    bool hasColumn(int column) const
+    {
+        return values.contains(column) || conditions.contains(column) || dates.contains(column);
+    }
+    void clearColumn(int column)
+    {
+        values.remove(column);
+        conditions.remove(column);
+        dates.remove(column);
+    }
     bool operator==(const AutoFilter &) const = default;
 };
 
@@ -65,6 +121,17 @@ struct SheetPrintTitle
 {
     Range range;
     bool rows;
+    bool operator==(const SheetPrintTitle &) const = default;
+};
+
+struct SheetPrintBreak
+{
+    int index;
+    int first;
+    int last;
+    bool manual = true;
+    bool pivot = false;
+    bool operator==(const SheetPrintBreak &) const = default;
 };
 
 struct SheetPrintSettings
@@ -76,6 +143,9 @@ struct SheetPrintSettings
     QByteArray printerSettings;
     QList<Range> areas;
     QList<SheetPrintTitle> titles;
+    QList<SheetPrintBreak> rowBreaks;
+    QList<SheetPrintBreak> columnBreaks;
+    bool operator==(const SheetPrintSettings &) const = default;
 };
 
 struct Sheet
@@ -99,6 +169,7 @@ struct Sheet
     int zoom = 100;
     Address freeze{0, 0};
     QList<ConditionalFormat> conditionalFormats;
+    QList<DataValidation> validations;
     AutoFilter filter;
     QList<StyledTable> tables;
     QList<SheetPicture> pictures;

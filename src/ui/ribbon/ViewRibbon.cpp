@@ -70,6 +70,12 @@ void Ribbon::buildView(QHBoxLayout *page)
     choices->addSeparator();
     choices->addAction(icon(u"valignTop"), uiText(u"冻结首行"), this, [this] { m_editor.setFrozenPanes({1, 0}); });
     choices->addAction(icon(u"alignLeft"), uiText(u"冻结首列"), this, [this] { m_editor.setFrozenPanes({0, 1}); });
+    auto *printing = group(page, uiText(u"打印区域"), false);
+    m_editControls.append(tool(printing, uiText(u"页面设置…"), uiText(u"设置打印区域、标题、纸张和分页"),
+        [this] { m_editor.editPrintSetup(); }, false, u"cellFormat"));
+    tool(printing, uiText(u"打印预览…"), uiText(u"查看分页并打印当前工作表"),
+        [this] { m_editor.showPrintPreview(); }, false, u"find");
+
 }
 
 void Ribbon::syncView()

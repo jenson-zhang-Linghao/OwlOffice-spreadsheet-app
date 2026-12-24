@@ -38,15 +38,6 @@ struct Axis
     }
 };
 
-int adjacentVisible(const QHeaderView &header, int section, int direction)
-{
-    for (int index = section + direction; index >= 0 && index < header.count(); index += direction) {
-        if (!header.isSectionHidden(index))
-            return index;
-    }
-    return -1;
-}
-
 Axis visibleAxis(const QHeaderView &header, int start, int end)
 {
     Axis axis;
@@ -62,8 +53,8 @@ Axis visibleAxis(const QHeaderView &header, int start, int end)
         pixel = next;
     }
     if (!axis.sections.isEmpty()) {
-        axis.before = adjacentVisible(header, axis.sections.first().index, -1);
-        axis.after = adjacentVisible(header, axis.sections.last().index, 1);
+        axis.before = header.logicalIndexAt(axis.sections.first().start - 1);
+        axis.after = header.logicalIndexAt(axis.sections.last().end);
     }
     return axis;
 }
@@ -148,10 +139,9 @@ void strokeBorder(QPainter &painter, const BorderStroke &stroke, const QPoint &o
     }
 }
 
-void paintBoundaries(QPainter &painter, const SheetModel &model, const Axis &across, const Axis &along,
+void paintBoundaries(QList<QLineF> &grid, const SheetModel &model, const Axis &across, const Axis &along,
                      const MergeLookup &merges, bool horizontal, bool showGrid, QList<BorderStroke> &borders)
 {
-    static const QPen gridPen(QColor(u"#dce6e1"_s), 1, Qt::SolidLine, Qt::FlatCap);
     const auto precedingSide = horizontal ? &CellStyle::bottom : &CellStyle::right;
     const auto followingSide = horizontal ? &CellStyle::top : &CellStyle::left;
     for (qsizetype i = 0; i <= across.sections.size(); ++i) {
@@ -180,8 +170,7 @@ void paintBoundaries(QPainter &painter, const SheetModel &model, const Axis &acr
                 else
                     borders.append(BorderStroke{line, &border, horizontal});
             } else if (showGrid && previous >= 0) {
-                painter.setPen(gridPen);
-                painter.drawLine(line);
+                grid.append(line);
             }
         }
     }
@@ -203,9 +192,15 @@ void SheetView::paintCellEdges(QPainter &painter, const QRect &bounds) const
     const auto &sheet = *static_cast<const SheetModel *>(model());
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing);
+    QList<QLineF> grid;
     QList<BorderStroke> borders;
-    paintBoundaries(painter, sheet, rows, columns, merges, true, m_gridLines, borders);
-    paintBoundaries(painter, sheet, columns, rows, merges, false, m_gridLines, borders);
+    paintBoundaries(grid, sheet, rows, columns, merges, true, m_gridLines, borders);
+    paintBoundaries(grid, sheet, columns, rows, merges, false, m_gridLines, borders);
+    if (!grid.isEmpty()) {
+        static const QPen gridPen(QColor(u"#dce6e1"_s), 1, Qt::SolidLine, Qt::FlatCap);
+        painter.setPen(gridPen);
+        painter.drawLines(grid.constData(), int(grid.size()));
+    }
     const QPoint offset(horizontalHeader()->offset(), verticalHeader()->offset());
     for (const auto &stroke : borders)
         strokeBorder(painter, stroke, offset);
